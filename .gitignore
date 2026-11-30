@@ -36,3 +36,8 @@ config.py.bak
 
 # Bash patch scripts handed over by Claude: run from the project root, never committed
 /apply_*.sh
+# patches/: the applied patch scripts (they move themselves there) and the pre_*patch* files
+/patches/
+pre_*patch*
+# patches/: applied patch scripts and the backups of files from before a patch (patches/backups/)
+*.pre_*_patch

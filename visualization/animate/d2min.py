@@ -5,7 +5,7 @@
 # =============================================================
 
 import numpy as np
-from utils import get_output_dir
+from utils import get_output_dir, animation_max_frames
 OUTPUT_DIR = get_output_dir()
 import os
 import matplotlib.pyplot as plt
@@ -22,9 +22,35 @@ from graph.defects import (
     build_defect_subgraph,
     get_connected_components,
 )
-from config import VOXEL_EDGE, DEFECT_K
+from config import VOXEL_EDGE, DEFECT_K, ANIMATION_FPS
 from cutoffs import CUTOFF_DICT
-from analysis.d2min.compute import d2min_consecutive_trajectory, d2min_trajectory
+from analysis.d2min.compute import (
+    compute_d2min,
+    d2min_consecutive_trajectory,
+    d2min_trajectory,
+    mean_structure_positions,
+)
+
+
+def _d2min_for_movie(trajectory, cutoff):
+    """
+    D^2_min (relative to the mean structure of the WHOLE trajectory) of the first config.ANIMATION_MAX_SECONDS
+    seconds of frames, for a movie.
+
+    Returns (d2min_series, frame_indices, d2min_last): d2min_last is the field of the last frame of the trajectory,
+    which fixes the colour scale (so the scale does not depend on how many frames are animated). The frames after
+    the animated ones are not computed, only that last one.
+    """
+    n = animation_max_frames()
+    if len(trajectory) <= n:
+        series, idx = d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=cutoff)
+        return series, idx, series[-1]
+    ref = mean_structure_positions(trajectory)
+    series, idx = d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=cutoff,
+                                   reference_positions=ref, max_frames=n)
+    atoms_ref = trajectory[0].copy()
+    atoms_ref.positions = ref
+    return series, idx, compute_d2min(atoms_ref, trajectory[-1], cutoff=cutoff)[0]
 
 
 def animate_d2min_2d(trajectory, cutoff=CUTOFF_DICT, save_path=None):
@@ -38,6 +64,10 @@ def animate_d2min_2d(trajectory, cutoff=CUTOFF_DICT, save_path=None):
     The color scale is fixed using the 99th percentile of the
     final-frame D^2_min values, so the final animation frame
     corresponds directly to the static d2min_map.png.
+
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made
+    (from frame 0 on); the mean structure and the colour scale still come
+    from the whole trajectory.
     """
     if save_path is None:
         save_path = os.path.join(
@@ -47,16 +77,11 @@ def animate_d2min_2d(trajectory, cutoff=CUTOFF_DICT, save_path=None):
 
     print("Creating D^2_min 2D animation")
 
-    # Calculate D^2_min relative to the mean structure for every frame.
-    d2min_series, frame_indices = d2min_trajectory(
-        trajectory,
-        t0=0,
-        frame_step=1,
-        cutoff=cutoff,
-    )
+    # Calculate D^2_min relative to the mean structure for the frames that are animated.
+    d2min_series, frame_indices, d2min_last = _d2min_for_movie(trajectory, cutoff)
 
     # Fixed colour scale based on the final frame.
-    vmax = np.nanpercentile(d2min_series[-1], 99)
+    vmax = np.nanpercentile(d2min_last, 99)
 
     cmap = cm.inferno
     norm = mcolors.Normalize(vmin=0, vmax=vmax)
@@ -114,7 +139,7 @@ def animate_d2min_2d(trajectory, cutoff=CUTOFF_DICT, save_path=None):
     )
     ani.save(
         save_path,
-        fps=12,
+        fps=ANIMATION_FPS,
         dpi=150
     )
     print(f"Saved: {save_path}")
@@ -135,11 +160,15 @@ def animate_d2min_2d_cumulative(trajectory, cutoff=CUTOFF_DICT, save_path=None):
     cumulative value) is fixed for the whole animation, so growth
     is directly visible as atoms brightening — not an artifact of
     the colorbar rescaling itself frame to frame.
+
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made,
+    so "final frame" is the last animated one.
     """
     if save_path is None:
         save_path = os.path.join(OUTPUT_DIR, "d2min_dynamics_2d.mp4")
     print("Creating D^2_min 2D animation")
 
+    trajectory = trajectory[:animation_max_frames()]    # only as many frames as the movie is long
     d2min_series, cumulative = d2min_consecutive_trajectory(trajectory, cutoff)
 
     vmax = np.nanpercentile(cumulative[-1], 99)
@@ -166,7 +195,7 @@ def animate_d2min_2d_cumulative(trajectory, cutoff=CUTOFF_DICT, save_path=None):
         ax.set_aspect("equal")
 
     ani = FuncAnimation(fig, update, frames=len(trajectory), interval=100)
-    ani.save(save_path, fps=12, dpi=150)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=150)
     print(f"Saved: {save_path}")
 
 
@@ -186,6 +215,10 @@ def animate_d2min_3d(
 
     The color scale is fixed using the 99th percentile of the
     final-frame D^2_min values.
+
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made
+    (from frame 0 on); the mean structure and the colour scale still come
+    from the whole trajectory.
     """
     if save_path is None:
         save_path = os.path.join(
@@ -195,16 +228,11 @@ def animate_d2min_3d(
 
     print("Creating D^2_min 3D animation")
 
-    # Calculate D^2_min relative to the mean structure for every frame.
-    d2min_series, frame_indices = d2min_trajectory(
-        trajectory,
-        t0=0,
-        frame_step=1,
-        cutoff=cutoff,
-    )
+    # Calculate D^2_min relative to the mean structure for the frames that are animated.
+    d2min_series, frame_indices, d2min_last = _d2min_for_movie(trajectory, cutoff)
 
     # Fixed colour scale based on the final frame.
-    vmax = np.nanpercentile(d2min_series[-1], 99)
+    vmax = np.nanpercentile(d2min_last, 99)
 
     cmap = cm.inferno
     norm = mcolors.Normalize(vmin=0, vmax=vmax)
@@ -275,7 +303,7 @@ def animate_d2min_3d(
     )
     ani.save(
         save_path,
-        fps=12,
+        fps=ANIMATION_FPS,
         dpi=150
     )
     print(f"Saved: {save_path}")
@@ -291,11 +319,13 @@ def animate_d2min_3d_cumulative(trajectory, cutoff=CUTOFF_DICT, save_path=None,
     projection — see plot_d2min_map_3d's docstring for why that
     matters (the 2D version can hide real 3D localization behind
     overlapping points along the viewing axis).
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made.
     """
     if save_path is None:
         save_path = os.path.join(OUTPUT_DIR, "d2min_dynamics_3d.mp4")
     print("Creating D^2_min 3D animation")
 
+    trajectory = trajectory[:animation_max_frames()]    # only as many frames as the movie is long
     d2min_series, cumulative = d2min_consecutive_trajectory(trajectory, cutoff)
 
     vmax = np.nanpercentile(cumulative[-1], 99)
@@ -323,7 +353,7 @@ def animate_d2min_3d_cumulative(trajectory, cutoff=CUTOFF_DICT, save_path=None,
         ax.view_init(elev=elev, azim=azim)
 
     ani = FuncAnimation(fig, update, frames=len(trajectory), interval=100)
-    ani.save(save_path, fps=12, dpi=150)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=150)
     print(f"Saved: {save_path}")
 
 
@@ -357,6 +387,10 @@ def animate_d2min_defects_overlay_3d(
 
     `cutoff` is used for the D^2_min affine fit.
     `graph_cutoff` is used for building the defect graph.
+
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made
+    (from frame 0 on); the mean structure and the D^2_min colour scale still
+    come from the whole trajectory, the defect scale from the animated frames.
     """
 
     if save_path is None:
@@ -371,7 +405,7 @@ def animate_d2min_defects_overlay_3d(
     # D^2_min relative to the mean structure
     # ------------------------------------------------------------
 
-    d2min_series, frame_indices = d2min_trajectory(trajectory, t0=0, frame_step=1,  cutoff=cutoff)
+    d2min_series, frame_indices, d2min_last = _d2min_for_movie(trajectory, cutoff)
 
     # ------------------------------------------------------------
     # Precompute defect clusters for every frame
@@ -427,7 +461,7 @@ def animate_d2min_defects_overlay_3d(
     # ------------------------------------------------------------
 
     # D^2_min scale: based on final frame
-    vmax_d2min = np.nanpercentile(d2min_series[-1], 99)
+    vmax_d2min = np.nanpercentile(d2min_last, 99)
     cmap_d2min = cm.Blues
     norm_d2min = mcolors.Normalize(vmin=0, vmax=vmax_d2min)
 
@@ -510,8 +544,6 @@ def animate_d2min_defects_overlay_3d(
     def update(i):
         frame = frame_indices[i]
 
-        print(f"Updating animation frame {frame}")
-
         ax.clear()
 
         atoms = trajectory[frame]
@@ -591,7 +623,7 @@ def animate_d2min_defects_overlay_3d(
     # ------------------------------------------------------------
 
     ani = FuncAnimation(fig, update, frames=len(frame_indices), interval=100)
-    ani.save(save_path, fps=12, dpi=150)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=150)
     print(f"Saved: {save_path}")
     plt.close(fig)
 
@@ -613,6 +645,10 @@ def animate_d2min_holes_overlay_3d(
     Hole peaks are shown as spheres whose size represents hole
     strength (Vloch). Hole color is kept fixed so that size, rather
     than color, carries the hole-size information.
+
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made
+    (from frame 0 on); the mean structure and the D^2_min colour scale still
+    come from the whole trajectory, the hole scale from the animated frames.
     """
     if save_path is None:
         save_path = os.path.join(
@@ -626,7 +662,7 @@ def animate_d2min_holes_overlay_3d(
     # D^2_min relative to the mean structure
     # ------------------------------------------------------------
 
-    d2min_series, frame_indices = d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=cutoff,)
+    d2min_series, frame_indices, d2min_last = _d2min_for_movie(trajectory, cutoff)
 
     # ------------------------------------------------------------
     # Re-detect holes independently for every frame
@@ -654,7 +690,7 @@ def animate_d2min_holes_overlay_3d(
     # ------------------------------------------------------------
 
     vmax_d2min = np.nanpercentile(
-        d2min_series[-1],
+        d2min_last,
         99
     )
 
@@ -797,6 +833,6 @@ def animate_d2min_holes_overlay_3d(
         ax.legend(handles=legend_elements, loc="upper left", fontsize=7)
 
     ani = FuncAnimation(fig, update, frames=len(frame_indices), interval=100)
-    ani.save(save_path, fps=12, dpi=150)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=150)
     print(f"Saved: {save_path}")
     plt.close(fig)

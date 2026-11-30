@@ -9,7 +9,7 @@
 #      (mode-amplitude bimodality), in 3D and per-slice
 #   4. Compare: soft spots vs TLS, soft spots vs D^2_min,
 #      TLS vs D^2_min
-#   5. Element statistics, distributions, animations
+#   5. Element statistics, distributions, 3D map animation
 #   6. Are soft atoms sources of plastic activity? (where + when)
 #
 # Outputs go to outputs/run_soft_mode_tls_pipeline_<tag>/ (see
@@ -62,9 +62,7 @@ from visualization.plot import (
     plot_softness_distribution_by_hole_proximity, plot_softness_distribution_by_defect_degree,
     plot_softness_hole_distance, plot_softness_defect_comparison,
 )
-from visualization.animate import (
-    animate_distribution_by_element, animate_d2min_softness_side_by_side,
-)
+from visualization.animate import animate_d2min_softness_side_by_side
 
 OUTPUT_DIR = get_output_dir()
 
@@ -322,11 +320,8 @@ if __name__ == "__main__":
     })
 
     # -- distributions by element: how the softness/D^2_min distributions
-    # actually look and evolve, rather than collapsing each to one number.
-    # Each animation frame shows: per-element distribution (this frame),
-    # combined distribution (this frame), and the per-element
-    # whole-trajectory AVERAGE distribution as a stationary dashed
-    # outline that does not change between frames. --
+    # actually look, rather than collapsing each to one number
+    # (whole-trajectory averages, static plots). --
     print("\n-- distributions by element --")
     plot_distribution_by_element(
         softness_series, elements, xlabel="Softness score (a.u.)",
@@ -346,37 +341,11 @@ if __name__ == "__main__":
         bins=100,   
         save_path=os.path.join(OUTPUT_DIR, "distribution_d2min_by_element_average.png"),
     )
-    animate_distribution_by_element(
-        softness_series, frame_indices_traj, elements, xlabel="Softness score (a.u.)",
-        title_prefix="Softness distribution",
-        bins=100,
-        save_path=os.path.join(OUTPUT_DIR, "distribution_softness_by_element.mp4"),
-    )
-    animate_distribution_by_element(
-        softness_pr_series, frame_indices_traj, elements, xlabel="PR-weighted softness score (a.u.)",
-        title_prefix="PR-weighted softness distribution",
-        bins=100,
-        save_path=os.path.join(OUTPUT_DIR, "distribution_softness_pr_weighted_by_element.mp4"),
-    )
-    animate_distribution_by_element(
-        d2min_series, frame_indices_traj, elements, xlabel="D\u00b2_min (\u00c5\u00b2)",
-        title_prefix="D\u00b2_min distribution",
-        bins=100,
-        save_path=os.path.join(OUTPUT_DIR, "distribution_d2min_by_element.mp4"),
-    )
 
-    # -- combined 3D + distribution animation: D^2_min and softness side
-    # by side, each with its own evolving distribution (same per-element
-    # + combined + stationary-average treatment as above) above it.
+    # -- the two 3D maps (D^2_min and softness) side by side.
     # Reuses the d2min_series/softness_series already computed above
     # instead of recomputing them a third time. --
-    print("\n-- combined D^2_min / softness 3D + distribution animation --")
-    animate_d2min_softness_side_by_side(
-        trajectory, cutoff=CUTOFF_DICT, elements=elements,
-        d2min_series=d2min_series, softness_series=softness_series,
-        save_path=os.path.join(OUTPUT_DIR, "d2min_softness_side_by_side_3d.mp4"),
-    )
-    # ... and the same two 3D maps on their own, without the distributions
+    print("\n-- D^2_min / softness 3D animation --")
     animate_d2min_softness_side_by_side(
         trajectory, cutoff=CUTOFF_DICT, elements=elements,
         d2min_series=d2min_series, softness_series=softness_series,

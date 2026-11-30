@@ -104,7 +104,6 @@ def build_cumulative_maps(trajectory,
     cumulative_holes    : (nx, ny) float64 ndarray
     cumulative_clusters : (nx, ny) float64 ndarray
     """
-    print("Preparing first frame...")
     Vcell0              = compute_Vcell(trajectory[0], voxel_edge)
     hole_projection_shape = Vcell0.shape[:2]
 
@@ -112,7 +111,6 @@ def build_cumulative_maps(trajectory,
     cumulative_clusters = np.zeros(hole_projection_shape, dtype=np.float64)
 
     for frame_idx, atoms in enumerate(trajectory):
-        print(f"Processing frame {frame_idx + 1}/{len(trajectory)}")
 
         # --- holes ---
         Vcell            = compute_Vcell(atoms, voxel_edge)

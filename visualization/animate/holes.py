@@ -4,7 +4,7 @@
 #  `from visualization.animate import <name>` still works)
 # =============================================================
 
-from utils import get_output_dir
+from utils import get_output_dir, animation_max_frames
 OUTPUT_DIR = get_output_dir()
 import os
 import matplotlib.pyplot as plt
@@ -20,7 +20,7 @@ from holes.kdtree import (
     get_largest_holes,
 )
 from holes.fft import compute_Vcell, compute_Vloch, find_hole_peaks, voxel_to_position
-from config import VOXEL_EDGE, R_CUT_VOID
+from config import VOXEL_EDGE, R_CUT_VOID, ANIMATION_FPS
 
 
 # ------------------------------------------------------------
@@ -74,8 +74,8 @@ def animate_holes_KDTree(trajectory, spacing=VOXEL_EDGE, r_cut=R_CUT_VOID,
         ax.legend(handles=legend_elements, loc="upper left", fontsize=7)
         return []
 
-    ani = FuncAnimation(fig, update, frames=len(trajectory), interval=200)
-    ani.save(save_path, fps=12, dpi=200)
+    ani = FuncAnimation(fig, update, frames=min(len(trajectory), animation_max_frames()), interval=200)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=200)
     print(f"Saved: {save_path}")
     plt.show()
 
@@ -89,6 +89,7 @@ def animate_holes_fft(trajectory, voxel_edge=VOXEL_EDGE,
     """
     Animate FFT-detected hole peaks over the trajectory.
     Hole colour and size reflect hole strength (Vloch value at peak).
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made (the colour scale comes from these frames).
     """
     if save_path is None:
         save_path = os.path.join(OUTPUT_DIR, "hole_dynamics_fft.mp4")
@@ -96,7 +97,7 @@ def animate_holes_fft(trajectory, voxel_edge=VOXEL_EDGE,
 
     all_data = []
     all_strengths = []
-    for t, atoms in enumerate(trajectory):
+    for t, atoms in enumerate(trajectory[:animation_max_frames()]):
         # print(f"Processing frame {t}")
         Vcell            = compute_Vcell(atoms, voxel_edge)
         Vloch            = compute_Vloch(Vcell, voxel_edge)
@@ -147,5 +148,5 @@ def animate_holes_fft(trajectory, voxel_edge=VOXEL_EDGE,
         ax.legend(handles=legend_elements, loc="upper left", fontsize=7)
 
     ani = FuncAnimation(fig, update, frames=len(all_data), interval=100)
-    ani.save(save_path, fps=12, dpi=200)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=200)
     print(f"Saved: {save_path}")

@@ -134,8 +134,6 @@ def classify_defects_statistical(degrees, Z, k=1.0):
         deg_elem  = degrees[mask].float()
         mean, std = deg_elem.mean(), deg_elem.std()
         defects[mask] = degrees[mask] < (mean - k * std)
-        print(f"Element {element}: mean={mean:.2f}, std={std:.2f}, "
-              f"threshold={mean - k * std:.2f} (= mean - {k}*std)")
 
     return defects
 

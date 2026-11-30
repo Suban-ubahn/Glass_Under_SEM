@@ -22,6 +22,12 @@ MISC_NAME = "miscellaneous"          # home of output from non-script runs (pyth
 _made_output_dirs = set()
 
 
+def animation_max_frames(fps=None):
+    """Number of frames of the longest movie: config.ANIMATION_MAX_SECONDS at `fps` (default config.ANIMATION_FPS)."""
+    from config import ANIMATION_FPS, ANIMATION_MAX_SECONDS   # local import: see the header of this module
+    return max(1, int(round(ANIMATION_MAX_SECONDS * (ANIMATION_FPS if fps is None else fps))))
+
+
 def unwrap_positions(positions, box):
     """
     Remove periodic-boundary "teleports" from a position trajectory by

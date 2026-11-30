@@ -142,7 +142,7 @@ def mean_structure_positions(trajectory):
 
 
 def d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=CUTOFF_DICT,
-                     reference_positions=None, reference="mean"):
+                     reference_positions=None, reference="mean", max_frames=None):
     """
     Compute D^2_min at every frame relative to a fixed reference
     structure, across a full loaded trajectory. By default the reference
@@ -166,6 +166,9 @@ def d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=CUTOFF_DICT,
         D^2_min(t0 -> t) grows from zero -- needed where a field that
         starts at a fixed frame is wanted (e.g. the onset-time test in
         scripts/run_soft_mode_tls_pipeline.py).
+    max_frames : int or None
+        Compare only the first max_frames frames. The reference is still the one of the whole trajectory, so these
+        fields are the same as the first ones of the full series.
 
     Returns
     -------
@@ -180,7 +183,7 @@ def d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=CUTOFF_DICT,
     if reference_positions is not None:
         atoms_ref = atoms_ref.copy()
         atoms_ref.positions = reference_positions
-    frame_indices = list(range(0, len(trajectory), frame_step))
+    frame_indices = list(range(0, len(trajectory), frame_step))[:max_frames]
     d2min_series = [
         compute_d2min(atoms_ref, trajectory[idx], cutoff=cutoff)[0]
         for idx in frame_indices

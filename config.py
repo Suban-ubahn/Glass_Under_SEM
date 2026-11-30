@@ -51,7 +51,7 @@ DATASETS = {
     },
 }
 
-ACTIVE_DATASET = "zr50cu50_sim"   # key of DATASETS: the dataset every analysis script works on
+ACTIVE_DATASET = "al40o60_sim"   # key of DATASETS: the dataset every analysis script works on
 
 _DATASET = DATASETS[ACTIVE_DATASET]
 
@@ -244,6 +244,41 @@ SOFTNESS_DISTRIBUTION_BINS = 100           # histogram bins of the softness dist
 
 
 # ------------------------------------------------------------
+# Full pipeline  (scripts/run_full_pipeline.py)
+#
+# Settings that the entry points of the single stages (scripts/run_defect_stats.py,
+# scripts/run_d2min_hole_comparison.py, scripts/run_soft_mode_tls_pipeline.py, scripts/run_local_pca.py,
+# scripts/simulate_4dstem.py) had written into their code. The values are the ones those scripts used.
+# ------------------------------------------------------------
+
+PIPELINE_DEFECT_STATS_FRAMES    = 20      # frames over which the graph defects are tracked (None = all frames)
+PIPELINE_D2MIN_HOLE_N_BINS      = 7       # distance groups (near ... far) of the D2min vs. distance-to-hole comparison
+PIPELINE_D2MIN_HOLE_SMOOTH      = True    # smooth the curves of that comparison's plot
+PIPELINE_TLS_CANDIDATE_FRACTION = 0.05    # TLS Method A tests this fraction of the atoms (the softest ones) ...
+PIPELINE_TLS_CANDIDATE_MIN      = 50      # ... but at least this many
+PIPELINE_TLS_CANDIDATE_N_MODES  = 10      # modes shown in the P(a_n) grid of a TLS candidate atom
+PIPELINE_AMPLITUDE_N_MODES      = 20      # softest modes shown in mode_amplitude_distributions_3d.png
+PIPELINE_PERSISTENCE_QUANTILE   = 0.9     # persistence by element: fraction of the trajectory an atom spends above this quantile of the population
+PIPELINE_LOCAL_N_RANDOM_GROUPS  = 500     # random atom groups the compactness of the local-PCA windows is compared with
+PIPELINE_LOCAL_COMPACT_RATIO    = 0.8     # windows count as spatially compact when their median radius of gyration is below this x that of the random groups
+# Virtual detector of the abTEM image that the projection maps are compared with (diffraction pixels; as in scripts/simulate_4dstem.py)
+PIPELINE_ABTEM_DETECTOR = {"inner_radius_px": 0, "outer_radius_px": None, "center": None, "log_scale": False, "normalize": True}
+
+
+# ------------------------------------------------------------
+# Animations  (visualization/animate/)
+#
+# A movie is not longer than ANIMATION_MAX_SECONDS: a longer trajectory is animated from its first frame on and only
+# as far as that takes (the frames after that are not even computed). The colour scales that were fixed from the final
+# frame of the trajectory still are (D2min, softness); the ones taken from the animated frames (hole strength,
+# defect cluster size) now come from the frames that are shown.
+# ------------------------------------------------------------
+
+ANIMATION_FPS         = 12        # frame rate of every movie
+ANIMATION_MAX_SECONDS = 10        # longest movie (ANIMATION_FPS * ANIMATION_MAX_SECONDS = 120 frames)
+
+
+# ------------------------------------------------------------
 # Melt-quench MD  (md/, scripts/generate_md.py, slurm/run_md.sh)
 #
 # Produces the LAMMPS dump of DATASETS[MD_DATASET]["trajectory_file"] in data/.
@@ -286,7 +321,7 @@ MD_CELL_AVERAGE_PS           = 10.0
 MD_RELAX_PS                  = 200.0
 MD_PRODUCTION_ENSEMBLE       = "nve"  # "nve" or "nvt"
 MD_DUMP_N_FRAMES             = 5001   # 500 ps of production = 500 000 steps (43 % of all steps of the protocol). For 10 400 atoms
-                                      # the dump is ~0.5 MB per frame (~2.5 GB in all); loading it and running the full-system
+                                      # the dump is ~0.3 MB per frame (1.5 GB in all); loading it and running the full-system
                                       # PCA (analysis/soft_modes/modes.py) peaks at ~2 MB RAM per frame, i.e. ~10 GB
 MD_DUMP_EVERY_PS             = 0.1
 

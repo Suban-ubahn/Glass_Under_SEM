@@ -69,6 +69,24 @@ python scripts/run_d2min.py        # quick; writes outputs/run_d2min_zr50cu50_si
 bash scripts/run_pipeline.sh [--skip-diffraction] [--skip-animations]
 ```
 
+```bash
+python scripts/run_full_pipeline.py [--only STAGE ...] [--skip STAGE ...] [--resume]
+```
+
+`run_full_pipeline.py` runs the analysis of the active dataset in one process and one folder, `outputs/run_full_pipeline_<tag>/` (file names as in the single scripts). Stages, in this order:
+
+| Stage | Contents (single scripts it combines) |
+| --- | --- |
+| `holes` | FFT holes (not KDTree): frame-0 check (`demo_holes_fft.py`), hole animation |
+| `defects` | graph defect statistics and tracking (`run_defect_stats.py`), defect-cluster animation |
+| `projection` | cumulative hole / defect-cluster maps and their cross-correlation (`build_projection_maps.py`) |
+| `abtem` | both saved maps against the abTEM virtual bright-field image (the comparison at the end of `simulate_4dstem.py`); skipped with a message while `outputs/simulate_4dstem_<tag>/4d_stem.zarr` does not exist |
+| `d2min` | D²min histogram and map (`run_d2min.py`), D²min vs. defects and vs. distance to holes with their overlay animations (`run_d2min_*_comparison.py`), 2D / 3D animations (`build_d2min_animations.py`) |
+| `pca_global` | full-system PCA: soft modes, TLS, softness vs. D²min, per-element statistics, soft atoms as sources, softness vs. holes and defects (`run_soft_mode_tls_pipeline.py`), without the distribution animations |
+| `pca_local` | moving-window PCA and its softness vs. holes and defects (`run_local_pca.py`); the softness-vs-holes/defects plots are named `local_pca_softness_*.png` |
+
+PCA convergence / reliability, the 4D-STEM simulation and pypty are not part of it. A stage that fails does not stop the others (the exit status is 1). Every finished stage leaves the marker file `.done_<stage>` in the output folder; `--resume` leaves out the stages that have one (a stage that is run again without `--resume` loses its marker first; a skipped `abtem` leaves none). The settings of the stages are the ones of the single scripts (`config.py`; the values that those scripts had written into their code are the `PIPELINE_*` constants). No movie is longer than `ANIMATION_MAX_SECONDS` (10 s at `ANIMATION_FPS` = 12, both in `config.py`): a longer trajectory is animated from its first frame on, only as far as that takes (the mean structure that D²min is measured from and the colour scales of the D²min and softness maps still come from the whole trajectory). `scripts/simulate_4dstem.py` looks for the projection maps in `outputs/build_projection_maps_<tag>/`; to run it for a dataset whose maps come from this script, copy `cumulative_hole_map.npy` and `cumulative_cluster_map.npy` there.
+
 ---
 
 ## Conventions (read this first)
@@ -155,6 +173,7 @@ Glass_Under_SEM/
 | `demo_holes_kdtree.py`, `demo_holes_fft.py`, `demo_graph_build.py`, `demo_soft_modes.py`, `demo_tls_detection.py` | quick demos of one library module | `outputs/<script_name>_<tag>/` |
 | `param_sweep.sh` | sweep of 4D-STEM simulation parameters | `outputs/param_sweep_<tag>/` |
 | `run_pipeline.sh` | runs the main stages in order | one folder per stage |
+| `run_full_pipeline.py` | the whole analysis of the active dataset in one run (see [Whole pipeline](#whole-pipeline)) | `outputs/run_full_pipeline_<tag>/` |
 
 All scripts are run from anywhere inside the project, e.g. `python scripts/run_defect_stats.py`.
 
@@ -195,7 +214,7 @@ All scripts are run from anywhere inside the project, e.g. `python scripts/run_d
 | 2. 2D per z-slice | `softness_map_2d_overview.png`, `softness_map_2d_overview_pr_weighted.png` |
 | 3. TLS detection | `mode_amplitude_distributions_3d.png` (P(a_n) and a_n(t) of the softest modes), `example_tls_mode_amplitude.png` (only if Method B flags a mode); for every atom found by Method A, `tls_candidate_atom_<i>_softest_modes.png` and `tls_candidate_atom_<i>_strongest_modes.png` |
 | 4. Comparisons | `soft_vs_tls.png`, `roc_soft_vs_d2min.png`, `roc_tls_vs_d2min.png` |
-| 5. Per-element statistics | `distribution_<field>_by_element_average.png` and `distribution_<field>_by_element.mp4` for `<field>` = `softness`, `softness_pr_weighted`, `d2min`; `d2min_softness_side_by_side_3d.mp4`, `d2min_softness_maps_side_by_side_3d.mp4` |
+| 5. Per-element statistics | `distribution_<field>_by_element_average.png` for `<field>` = `softness`, `softness_pr_weighted`, `d2min`; `d2min_softness_maps_side_by_side_3d.mp4` |
 | 6. Soft atoms as sources | `d2min_by_soft_neighbours.png` |
 
 The candidate grids of stage 3 have the same layout as the P(a_n) grid. The first panel is the atom's cage coordinate along the axis connecting the two Gaussians Method A found (what Method A actually tested), the second panel its direction of largest variance, and the remaining panels are covariance modes: the 10 softest ones, or the 10 that carry most of that atom's own motion (`mode_selection="softest"` / `"largest_swing"` in `candidate_diagnostics`; further selection rules are added in `MODE_SELECTORS` in `tls.py`). The candidate plots are produced for whatever Method A flags, so they work unchanged on another dataset.

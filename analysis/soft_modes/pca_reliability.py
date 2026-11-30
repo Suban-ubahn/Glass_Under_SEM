@@ -73,19 +73,26 @@
 import numpy as np
 
 
-def _flat(u, masses=None):
-    """The (T, N*D) matrix modes_from_displacements() decomposes."""
+def _flat(u, masses=None, overwrite_u=False):
+    """The (T, N*D) matrix modes_from_displacements() decomposes.
+    overwrite_u: do the mass weighting in place in u (no second copy of the matrix); u must not be used afterwards."""
     T, N, D = u.shape
     flat = np.asarray(u, dtype=float).reshape(T, N * D)
     if masses is not None:
-        flat = flat * np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)[None, :]
+        w = np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)[None, :]
+        if overwrite_u:
+            flat *= w
+        else:
+            flat = flat * w
     return flat
 
 
 def _pca(X, k):
     """All eigenvalues (S^2 / T) and the top-k eigenvectors (P, k) of X (T, P)."""
     _, S, Vt = np.linalg.svd(X, full_matrices=False)
-    return S ** 2 / len(X), Vt[:k].T
+    # own (P, k) array, same values and memory layout as the view Vt[:k].T: a view would keep the whole (T, P)
+    # matrix Vt alive for as long as the eigenvectors are
+    return S ** 2 / len(X), np.asfortranarray(Vt[:k].T)
 
 
 def _shift_columns(X, rng):
@@ -120,8 +127,18 @@ def _effective_frames(X):
     """
     T, P = X.shape
     Z = X - X.mean(axis=0)
-    F = np.fft.rfft(Z, n=2 * T, axis=0)
-    acf = np.fft.irfft((F.real ** 2 + F.imag ** 2).sum(axis=1), n=2 * T)[:T]
+    # power spectrum of every coordinate, a block of columns at a time: the complex spectrum of the whole matrix
+    # is two more copies of it (and its real/imaginary squares two more), the same numbers in much less memory
+    power = None
+    block = max(1, 2 ** 23 // T)
+    for s in range(0, P, block):
+        F = np.fft.rfft(Z[:, s:s + block], n=2 * T, axis=0)
+        if power is None:       # same memory layout as the FFT of the whole matrix (it depends on the numpy version)
+            power = np.empty((T + 1, P), order="F" if (F.flags.f_contiguous and not F.flags.c_contiguous) else "C")
+        power[:, s:s + block] = F.real ** 2 + F.imag ** 2
+    del Z, F
+    acf = np.fft.irfft(power.sum(axis=1), n=2 * T)[:T]
+    del power
     r = acf / acf[0] * T / (T - np.arange(T))        # unbiased autocorrelation
     neg = np.where(r[1:] < 0)[0]
     kmax = T - 1 if len(neg) == 0 else neg[0] + 1

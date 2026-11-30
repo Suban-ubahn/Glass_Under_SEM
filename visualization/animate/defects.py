@@ -5,7 +5,7 @@
 # =============================================================
 
 import numpy as np
-from utils import get_output_dir
+from utils import get_output_dir, animation_max_frames
 OUTPUT_DIR = get_output_dir()
 import os
 import matplotlib.pyplot as plt
@@ -20,7 +20,7 @@ from graph.defects import (
     build_defect_subgraph,
     get_connected_components,
 )
-from config import DEFECT_THRESHOLD, DEFECT_K
+from config import DEFECT_THRESHOLD, DEFECT_K, ANIMATION_FPS
 from cutoffs import CUTOFF_DICT
 
 
@@ -35,18 +35,22 @@ def animate_defects(trajectory, cutoff=CUTOFF_DICT,
     Animate connected defect clusters. Cluster colour and edge colour
     reflect cluster size — larger clusters are brighter/warmer.
     A colorbar serves as the legend for cluster size.
+    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made (the colour scale comes from these frames).
     """
     if save_path is None:
         save_path = os.path.join(OUTPUT_DIR, "defect_clusters_dynamics.mp4")
     print("Creating graph-structure-defects animation")
 
-    graphs = [atoms_to_pyg(atoms, cutoff) for atoms in trajectory]
-
-    # precompute cluster data and collect all sizes for normalisation
+    # precompute cluster data and collect all sizes for normalisation. The graph of each frame is built, used and
+    # dropped inside the loop (a list of all graphs is ~20 MB per frame at 10k atoms), only the clusters are kept.
     all_cluster_data = []
     all_sizes = []
+    pos_all = None
 
-    for g in graphs:
+    for atoms in trajectory[:animation_max_frames()]:       # only as many frames as the movie is long
+        g = atoms_to_pyg(atoms, cutoff)
+        if pos_all is None:
+            pos_all = g.pos.clone()     # axis limits come from the first frame
         degrees = compute_degrees(g)
         Z       = g.x.view(-1)
         defects = classify_defects_statistical(degrees, Z, k=DEFECT_K)
@@ -86,8 +90,6 @@ def animate_defects(trajectory, cutoff=CUTOFF_DICT,
     cbar.ax.yaxis.set_tick_params(color="white")
     plt.setp(cbar.ax.yaxis.get_ticklabels(), color="white")
 
-    pos_all = graphs[0].pos
-
     def update(frame):
         # print(f"Updating animation frame {frame}")
         ax.clear()
@@ -108,6 +110,6 @@ def animate_defects(trajectory, cutoff=CUTOFF_DICT,
         ax.set_ylim(0, pos_all[:, 1].max())
         ax.set_zlim(0, pos_all[:, 2].max())
 
-    ani = FuncAnimation(fig, update, frames=len(graphs), interval=100)
-    ani.save(save_path, fps=12, dpi=200)
+    ani = FuncAnimation(fig, update, frames=len(all_cluster_data), interval=100)
+    ani.save(save_path, fps=ANIMATION_FPS, dpi=200)
     print(f"Saved: {save_path}")

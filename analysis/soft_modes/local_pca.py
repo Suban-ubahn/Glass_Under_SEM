@@ -479,7 +479,7 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
 # Full-system reference
 # ------------------------------------------------------------
 
-def global_reference(u, masses=None, n_modes=20):
+def global_reference(u, masses=None, n_modes=20, overwrite_u=False):
     """
     Full-system PCA in the same convention (SVD of X; identical to modes_from_displacements()
     up to the 1/sqrt(m) rescaling of the eigenvectors).
@@ -487,12 +487,14 @@ def global_reference(u, masses=None, n_modes=20):
     Returns dict: eigenvalues (T-1,) all non-zero ones; eigenvectors (P, n_modes) unit vectors
     in the mass-weighted space; participation (n_modes,) of the real-space vectors (PR over all N
     atoms, modes.participation_ratios); n_participating = PR * N; n_atoms, n_dim, n_frames.
+    overwrite_u: weight in place in u (saves a copy of the (T, N*D) matrix); u must not be used afterwards.
     """
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
-    X = _flat(u, masses)
+    X = _flat(u, masses, overwrite_u=overwrite_u)
     k = max(1, min(n_modes, T - 1))
     lam, V = _pca(X, k)
+    del X
     sqrt_m = np.ones(N * D) if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
     Vr = V / sqrt_m[:, None]
     Vr = Vr / np.linalg.norm(Vr, axis=0, keepdims=True)
@@ -1105,10 +1107,11 @@ def detect_participation_dips(curve, prominence=0.3, rel_height=0.5, search=None
 # Driver
 # ------------------------------------------------------------
 
-def _analyze(u, masses, windows, cfg, partners=None, position=None, local=None):
+def _analyze(u, masses, windows, cfg, partners=None, position=None, local=None, overwrite_u=False):
+    # overwrite_u: u is not needed by the caller afterwards (the null data sets), the global PCA weights it in place
     if local is None:
         local = local_pca(u, masses, windows=windows, store_eigenvectors=True, position=position)
-    glob = global_reference(u, masses, cfg["n_global_modes"])
+    glob = global_reference(u, masses, cfg["n_global_modes"], overwrite_u=overwrite_u)
     comp = compare_local_to_global(local, glob, cfg["subspace_dims"], cfg["n_compare_modes"])
     cons = overlap_consistency(local, cfg["consistency_offsets"], cfg["n_consistency_modes"],
                                cfg["subspace_dims"], partners=partners)
@@ -1242,9 +1245,10 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         sums, meds = [], []
         for _ in range(n_null):
             un = _shift_columns(flat, rng).reshape(T, N, D)
-            lo, _, co, cs, tr = _analyze(un, masses, windows, cfg, partners, position)
+            lo, _, co, cs, tr = _analyze(un, masses, windows, cfg, partners, position, overwrite_u=True)
             sums.append(summarize(lo, co, cs, tr, min_shared_weight))
             meds.append(summarize_median(lo, co))
+            del un, lo, co, cs, tr          # nothing of this run is kept: free it before the next one is made
         null = {k: np.stack([s[k] for s in sums]) for k in summary}
         null["window_median"] = {k: np.stack([m[k] for m in meds]) for k in summary_median}
         null["quantile"] = null_quantile

@@ -26,15 +26,31 @@
 #
 # CHECK. For a single window holding all atoms, S_i(t) is the softness of
 # softness_trajectory(n_soft_modes=None) (verified by the test of this module).
+#
+# COMPUTATION. X_w(t)^T X_w(t) is kept as a running sum (one frame added per step),
+# and groups of windows are processed by parallel threads
+# (config.LOCAL_SOFTNESS_WORKERS); the groups are added up in window order.
 # =============================================================
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 from analysis.soft_modes.local_pca import window_columns
 from analysis.soft_modes.pca_reliability import _flat
+from config import LOCAL_SOFTNESS_WORKERS
 
 
-def local_softness_trajectory(u, masses, windows, chunk=256):
+def _available_cores():
+    """CPU cores this process may use (respects e.g. the cores of a SLURM job)."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNESS_WORKERS):
     """
     Per-atom, per-frame softness of the local PCA, averaged over all windows that contain the atom
     (see the file header for the definition).
@@ -45,6 +61,8 @@ def local_softness_trajectory(u, masses, windows, chunk=256):
     masses : (N,) or None -- mass weighting exactly as modes_from_displacements() / local_pca().
     windows : (n_windows, n) atom indices of every window (local_pca_analysis(...)["windows"]).
     chunk : windows diagonalised per batch (memory only).
+    workers : threads working on different batches at the same time; None = all available cores.
+        Every thread holds the T x chunk x n values of its batch (77 MB at 5001 frames, chunk 64, n 30).
 
     Returns
     -------
@@ -65,21 +83,34 @@ def local_softness_trajectory(u, masses, windows, chunk=256):
 
     n_windows = np.bincount(windows.ravel(), minlength=N)
     sums = np.zeros((T, N))
-    for s in range(0, n_win, chunk):
+
+    def batch_softness(s):
+        """(T, c, n) softness of every atom of the windows s .. s+chunk-1 at every frame."""
         c = cols[s:s + chunk]
-        w = windows[s:s + chunk]
-        Xw = np.moveaxis(X[:, c], 1, 0)                             # (c, T, K)
         sm = sqrt_m[c][:, :, None]                                  # (c, K, 1)
+        S = np.zeros((len(c), K, K))                                # running X_w(t)^T X_w(t)
+        s_w = np.empty((T, len(c), n))
         for t in range(T):
-            Xt = Xw[:, :t + 1, :]
-            C = np.matmul(Xt.transpose(0, 2, 1), Xt) / (t + 1)      # (c, K, K)
-            lam, V = np.linalg.eigh(0.5 * (C + C.transpose(0, 2, 1)))
+            x = X[t, c]                                             # (c, K): frame t of every window
+            S += x[:, :, None] * x[:, None, :]
+            lam, V = np.linalg.eigh(S / (t + 1))                    # C_w(t), (c, K, K)
             lam = np.maximum(lam, 0.0)
             Vr = V / sm                                             # real-space vectors (mass weighting undone)
             Vr = Vr / np.linalg.norm(Vr, axis=1, keepdims=True)
             p = (Vr.reshape(len(c), n, D, K) ** 2).sum(axis=2)      # (c, n, K), sums to 1 over atoms
-            s_w = (p * lam[:, None, :]).sum(axis=2)                 # (c, n) softness of every window atom
-            sums[t] += np.bincount(w.ravel(), weights=s_w.ravel(), minlength=N)
+            s_w[t] = (p * lam[:, None, :]).sum(axis=2)              # (c, n) softness of every window atom
+        return s_w
+
+    starts = range(0, n_win, chunk)
+    workers = max(1, workers or _available_cores())
+    # one BLAS thread per worker: the parallelism is over the batches
+    with threadpool_limits(limits=1, user_api="blas"), ThreadPoolExecutor(workers) as pool:
+        for first in range(0, len(starts), workers):               # one round per set of workers
+            group = starts[first:first + workers]
+            for s, s_w in zip(group, pool.map(batch_softness, group)):
+                w = windows[s:s + chunk].ravel()
+                for t in range(T):
+                    sums[t] += np.bincount(w, weights=s_w[t].ravel(), minlength=N)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         softness_series = np.where(n_windows > 0, sums / np.maximum(n_windows, 1), np.nan)

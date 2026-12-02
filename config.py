@@ -170,6 +170,7 @@ TLS_DELTA_BIC_THRESHOLD  = 6.0    # Kass & Raftery "strong evidence" rule of thu
 TLS_SEPARATION_THRESHOLD = 1.5    # well separation, in units of mean in-well sigma
 TLS_MIN_WEIGHT_FRACTION  = 0.15   # smaller cluster must hold >= this fraction of frames
 TLS_MIN_SWITCHES         = 2      # >=1 full A->B->A round trip (not a 1-way D^2_min-like event)
+TLS_FIT_WORKERS          = None   # parallel threads of the two-Gaussian fit behind the TLS tests; None = all CPU cores available to the process
 
 D2MIN_QUANTILE_THRESHOLD = 0.9    # "rearranged" = D^2_min above this quantile of its distribution
 D2MIN_TOP_FRACTION       = 0.1    # top X% by score, for enrichment comparisons
@@ -241,6 +242,7 @@ LOCAL_PCA_DIP_TOP_ATOMS      = 5               # atoms with the largest norm fra
 SOFTNESS_HOLE_N_BINS       = 3             # atoms of every frame split into this many groups by distance to the nearest FFT hole peak (quantiles of that frame: nearest ... farthest; 3 = near / mid / far)
 SOFTNESS_DEFECT_K_LEVELS   = (0.0, 1.0, 2.0)   # degree of defect: z = how many standard deviations an atom's coordination lies below the mean of its element in that frame (defects are counted anew on every frame; only the edge cutoff, cutoffs.CUTOFF_DICT, is fixed); atoms are grouped by the number of these levels that z exceeds: z <= k0, k0 < z <= k1, ..., z > k_last. z > DEFECT_K is the defect classifier of graph/defects.py (classify_defects_statistical)
 SOFTNESS_DISTRIBUTION_BINS = 100           # histogram bins of the softness distributions
+LOCAL_SOFTNESS_WORKERS     = None          # parallel threads of the per-frame local-PCA softness (analysis/soft_modes/local_softness.py); None = all CPU cores available to the process
 
 
 # ------------------------------------------------------------

@@ -28,6 +28,7 @@ import os
 import torch
 from torch_geometric.data import Data
 
+from ckernels import defect_edges
 from config import DEFECT_THRESHOLD, DEFECT_K
 from cutoffs import CUTOFF_DICT
 
@@ -50,10 +51,7 @@ def compute_degrees(graph):
     degrees : (N,) long Tensor
     """
     num_nodes = graph.x.shape[0]
-    degrees   = torch.zeros(num_nodes, dtype=torch.long)
-    for idx in graph.edge_index[0]:
-        degrees[idx] += 1
-    return degrees
+    return torch.bincount(graph.edge_index[0], minlength=num_nodes)
 
 
 # ------------------------------------------------------------
@@ -115,7 +113,7 @@ def classify_defects_from_deficit(deficit, degrees, Z,
 # Defect classification — ALTERNATIVE  (statistical, std-based)
 # ------------------------------------------------------------
 
-def classify_defects_statistical(degrees, Z, k=1.0):
+def classify_defects_statistical(degrees, Z, k=DEFECT_K):
     """
     Alternative classifier: mark atoms whose coordination falls
     more than k standard deviations below the element mean.
@@ -216,22 +214,9 @@ def build_defect_subgraph(graph, defects, cutoff=CUTOFF_DICT):
     defect_pos = pos[defect_idx]
     defect_Z   = graph.x[defect_idx].view(-1)
 
-    diff = defect_pos.unsqueeze(1) - defect_pos.unsqueeze(0)
-    dist = torch.norm(diff, dim=-1)
-
-    if isinstance(cutoff, dict):
-        Z_np = defect_Z.cpu().numpy().astype(int)
-        M = len(Z_np)
-        cutoff_matrix = np.zeros((M, M), dtype=np.float32)
-        for a in range(M):
-            for b in range(M):
-                cutoff_matrix[a, b] = cutoff[(Z_np[a], Z_np[b])]
-        cutoff_use = torch.tensor(cutoff_matrix, dtype=dist.dtype, device=dist.device)
-    else:
-        cutoff_use = cutoff  # plain scalar — broadcasts as before
-
-    mask       = (dist < cutoff_use) & (dist > 0)
-    edge_index = mask.nonzero(as_tuple=False).t()
+    # all pairs with 0 < distance < cutoff of the pair (no periodic images), found in C
+    edges      = defect_edges(defect_pos.cpu().numpy(), defect_Z.cpu().numpy(), cutoff)
+    edge_index = torch.from_numpy(edges).to(defect_pos.device)
 
     subgraph = Data(
         x          = graph.x[defect_idx],

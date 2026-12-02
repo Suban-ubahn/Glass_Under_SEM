@@ -41,3 +41,7 @@ config.py.bak
 pre_*patch*
 # patches/: applied patch scripts and the backups of files from before a patch (patches/backups/)
 *.pre_*_patch
+
+# Compiled C kernels (ckernels/, built by pip install -e .)
+*.so
+/build/

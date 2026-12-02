@@ -38,38 +38,63 @@
 
 import numpy as np
 from ase.neighborlist import neighbor_list
+from scipy.fft import irfft, next_fast_len, rfft
 
 from utils import unwrap_positions, compute_displacements
 
 
-def thermal_baseline_series(trajectory, i_idx, j_idx, n_neighbors, elements, reference="mean"):
+def thermal_baseline_series(trajectory, i_idx, j_idx, n_neighbors, elements, reference="mean",
+                            frame_chunk=64, bond_chunk=500):
     """(T, N) expected thermal D^2_min of every atom (see header).
-    reference : "mean" (D^2_min vs. the mean structure) or "first" (D^2_min(0 -> t))"""
+    reference : "mean" (D^2_min vs. the mean structure) or "first" (D^2_min(0 -> t))
+    frame_chunk ("mean"), bond_chunk ("first") : frames / bonds whose delta_ij are held at once (memory
+    only; delta for all frames and bonds together would be T x B x 3 values)."""
     T, N = len(trajectory), len(n_neighbors)
+    i_idx, j_idx = np.asarray(i_idx), np.asarray(j_idx)
     positions = np.array([a.positions for a in trajectory])
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     u, _ = compute_displacements(unwrap_positions(positions, box))
-    delta = u[:, j_idx] - u[:, i_idx]                                   # (T, B, 3)
+    del positions, box
+    n_bonds = len(i_idx)
 
     if reference == "mean":
-        var = (delta ** 2).sum(-1).mean(0)                              # C_ij(0), (B,)
+        total = np.zeros(n_bonds)                                       # sum over t of |delta_ij(t)|^2
+        for start in range(0, T, frame_chunk):
+            frames = u[start:start + frame_chunk]
+            delta = frames[:, j_idx] - frames[:, i_idx]                 # (frame_chunk, B, 3)
+            total += (delta ** 2).sum(-1).sum(0)
+        var = total / T                                                 # C_ij(0), (B,)
         per_atom = np.bincount(i_idx, weights=var, minlength=N) / n_neighbors
         return np.tile((n_neighbors - 3) * per_atom, (T, 1))
 
-    C = np.empty((T, len(i_idx)))                                       # C_ij(tau)
-    for tau in range(T):
-        C[tau] = (delta[: T - tau] * delta[tau:]).sum(-1).mean(0)
     # rho(t) per element pair: ratio of bond-averaged C(t) to bond-averaged C(0)
     _, codes = np.unique(elements, return_inverse=True)
     lo, hi = np.minimum(codes[i_idx], codes[j_idx]), np.maximum(codes[i_idx], codes[j_idx])
-    pair_type = lo * (codes.max() + 1) + hi
-    rho = np.empty_like(C)
-    for pt in np.unique(pair_type):
-        m = pair_type == pt
-        rho[:, m] = (C[:, m].mean(1) / C[0, m].mean())[:, None]
-    bond_change = 2.0 * C[0][None, :] * (1.0 - rho)                     # (T, B)
-    per_atom = np.stack([np.bincount(i_idx, weights=bond_change[t], minlength=N)
-                         for t in range(T)]) / n_neighbors[None, :]
+    pair_types, pair_type = np.unique(lo * (codes.max() + 1) + hi, return_inverse=True)
+    pair_type = pair_type.ravel()
+    n_types = len(pair_types)
+
+    # Only two sums over the bonds are needed, so C_ij(tau) is made for bond_chunk bonds at a time:
+    #   C_sum[t, p]   = sum of C_ij(t) over the bonds of element pair p      -> rho_p(t)
+    #   C0_atom[i, p] = sum of C_ij(0) over the bonds of atom i of pair p
+    # and  baseline_i(t) = (n_i - 3) / n_i * sum_p 2 [1 - rho_p(t)] C0_atom[i, p].
+    # C_ij(tau) = autocorrelation of delta_ij, by FFT (zero-padded: no periodic wrap-around).
+    n_fft = next_fast_len(2 * T - 1, real=True)
+    n_pairs_in_time = (T - np.arange(T))[:, None]                       # frame pairs at lag tau
+    C_sum = np.zeros((T, n_types))
+    C0_atom = np.zeros((N, n_types))
+    for start in range(0, n_bonds, bond_chunk):
+        bonds = slice(start, start + bond_chunk)
+        delta = u[:, j_idx[bonds]] - u[:, i_idx[bonds]]                 # (T, bond_chunk, 3)
+        spectrum = rfft(delta, n=n_fft, axis=0)
+        power = (spectrum.real ** 2 + spectrum.imag ** 2).sum(-1)
+        C = irfft(power, n=n_fft, axis=0)[:T] / n_pairs_in_time         # (T, bond_chunk)
+        C[0] = (delta ** 2).sum(-1).mean(0)                             # C_ij(0) without FFT round-off
+        of_type = (pair_type[bonds][:, None] == np.arange(n_types)).astype(float)
+        C_sum += C @ of_type
+        np.add.at(C0_atom, (i_idx[bonds], pair_type[bonds]), C[0])
+    rho = C_sum / C_sum[0]
+    per_atom = (2.0 * (1.0 - rho)) @ C0_atom.T / n_neighbors[None, :]
     return (n_neighbors - 3)[None, :] * per_atom
 
 

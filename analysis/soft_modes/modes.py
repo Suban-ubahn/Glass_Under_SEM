@@ -556,6 +556,51 @@ def soft_mode_analysis_2d_slices(trajectory, n_slices=10, mass_weight=True,
 # computes D^2_min -- a growing window relative to a fixed t0
 # ------------------------------------------------------------
 
+def _softness_from_gram(G, X, sqrt_m, n_dim, n_soft_modes=None, pr_max=None, n_modes=None,
+                        block=512):
+    """
+    Softness and participation-weighted softness of one window, as atom_softness_scores() gives them for
+    modes_from_displacements() of that window, from the window's frames x frames matrix instead of an SVD.
+
+    If X = A S V^T (X: the window's mass-weighted displacements, (w, N*D)), then G = X X^T = A S^2 A^T,
+    so eigh(G) gives S^2 and A, and X^T A = V S: every column is a mode shape times its singular value.
+    The factor drops out, because every mode is normalised over the atoms anyway.
+
+    G : (w, w) = X @ X.T;  X : (w, N*D);  sqrt_m : (N*D,) or None;  block : modes handled at once (memory only).
+    """
+    w, n_dof = X.shape
+    N = n_dof // n_dim
+    lam, A = np.linalg.eigh(G)                     # ascending
+    lam = np.maximum(lam[::-1], 0.0)               # descending = softest first
+    A = A[:, ::-1]
+    if n_modes is not None:
+        lam, A = lam[:n_modes], A[:, :n_modes]
+    K = len(lam)
+    n_soft = K if n_soft_modes is None else min(n_soft_modes, K)
+    eigenvalues = lam / w
+
+    softness, softness_pr = np.zeros(N), np.zeros(N)
+    for start in range(0, n_soft, block):
+        stop = min(start + block, n_soft)
+        V = X.T @ np.ascontiguousarray(A[:, start:stop])        # (N*D, b)
+        if sqrt_m is not None:
+            V /= sqrt_m[:, None]                                # back to real-space displacement
+        V *= V
+        p = V.reshape(N, n_dim, stop - start).sum(axis=1)       # (N, b)
+        del V
+        norm = p.sum(axis=0)
+        norm[norm == 0] = 1.0
+        p /= norm                                               # sums to 1 over the atoms, per mode
+        sum_p2 = np.einsum("ij,ij->j", p, p)
+        pr = 1.0 / (N * np.where(sum_p2 > 0, sum_p2, 1.0))
+        weights = eigenvalues[start:stop]
+        if pr_max is not None:
+            weights = np.where(pr < pr_max, weights, 0.0)
+        softness += p @ weights
+        softness_pr += p @ (weights / pr)
+    return softness, softness_pr
+
+
 def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
                          n_soft_modes=None, pr_max=None, n_modes=None,
                          atom_indices=None, max_frames=None):
@@ -571,6 +616,11 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     the window: a window is just a (less or more noisy) average of the
     per-frame squared displacements from the mean structure. A window of
     a single frame is enough (one displacement vector = one mode).
+
+    Method: while no window has more frames than there are coordinates (T <= N*D), the frames x frames
+    matrix of all frames is computed once and every window diagonalises its leading block
+    (_softness_from_gram); the result equals that of an SVD per window. Otherwise (few atoms, many
+    frames) every window is decomposed with modes_from_displacements().
 
     Parameters
     ----------
@@ -603,6 +653,27 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
 
     frame_indices = list(range(t0, len(trajectory), frame_step))[:max_frames]
     softness_series, softness_pr_series = [], []
+    if not frame_indices:
+        return softness_series, softness_pr_series, frame_indices
+
+    _, N, D = u_all.shape
+    n_window_max = frame_indices[-1] - t0 + 1
+    if n_window_max <= N * D:
+        X = u_all[t0:frame_indices[-1] + 1].reshape(n_window_max, N * D)
+        sqrt_m = None
+        if masses is not None:
+            sqrt_m = np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)
+            X *= sqrt_m[None, :]                  # in place: u_all is not used otherwise below
+        G = X @ X.T                               # every window needs a leading block of this matrix
+        for t in frame_indices:
+            w = t - t0 + 1
+            softness, softness_pr = _softness_from_gram(
+                G[:w, :w], X[:w], sqrt_m, D, n_soft_modes=n_soft_modes, pr_max=pr_max, n_modes=n_modes,
+            )
+            softness_series.append(softness)
+            softness_pr_series.append(softness_pr)
+        return softness_series, softness_pr_series, frame_indices
+
     for t in frame_indices:
         result = modes_from_displacements(u_all[t0:t + 1], masses=masses, n_modes=n_modes)
         K = len(result["eigenvalues"])

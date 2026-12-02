@@ -8,8 +8,8 @@
 import numpy as np
 import torch
 from torch_geometric.data import Data
-from ase.neighborlist import neighbor_list
 
+from ckernels import neighbor_list
 from config import TYPE_TO_Z
 from cutoffs import CUTOFF_DICT
 
@@ -59,8 +59,9 @@ def atoms_to_pyg(atoms, cutoff=CUTOFF_DICT):
     edge_vec   : (E, 3) float tensor — PBC-corrected bond vector rij
     distances  : (E,) float tensor — scalar bond lengths (Å)
 
-    Periodic boundary conditions are handled via ASE's
-    neighbor_list, which returns lattice shift vectors S.
+    Periodic boundary conditions are handled by
+    ckernels.neighbor_list (the pairs of ASE's neighbor_list,
+    found in C), which returns lattice shift vectors S.
     The true bond vector is:  rij = pos[j] - pos[i] + S @ cell
     """
     # --- node features ---
@@ -70,9 +71,8 @@ def atoms_to_pyg(atoms, cutoff=CUTOFF_DICT):
     pos   = torch.tensor(atoms.positions, dtype=torch.float)
 
     # --- edges with PBC ---
-    i, j, d, S = neighbor_list("ijdS", atoms, cutoff)
+    i, j, S = neighbor_list(atoms, cutoff)
     # i, j : atom index pairs
-    # d    : distances (without PBC correction, used only to build list)
     # S    : lattice shift vectors (integer multiples of cell vectors)
 
     edge_index = torch.tensor(np.vstack([i, j]), dtype=torch.long)

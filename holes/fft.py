@@ -2,8 +2,11 @@
 # holes/fft.py — FFT-convolution occupancy & hole field
 #
 # Builds a 3-D occupancy field (Vcell) by convolving atom
-# positions with element-specific sphere kernels via FFT, then
+# positions with element-specific sphere kernels, then
 # inverts it to get a hole-density field (Vloch).
+# compute_Vcell evaluates the convolution directly in C
+# (ckernels); atoms_to_grid / pad_kernel / fft_convolve are
+# the FFT form of the same convolution.
 #
 # Source: Holes_by_Grid/find_holes_fft_convolve.py
 # =============================================================
@@ -13,6 +16,7 @@ import numpy as np
 from scipy.fft import fftn, ifftn
 from scipy.ndimage import gaussian_filter, maximum_filter
 
+from ckernels import add_spheres
 from config import (
     VOXEL_EDGE,
     GAUSSIAN_SIGMA_A,
@@ -120,11 +124,16 @@ def compute_Vcell(atoms, voxel_edge=VOXEL_EDGE,
     Build the occupancy field by convolving each element's
     atom grid with its sphere kernel and summing.
 
+    The periodic convolution is evaluated directly (ckernels.add_spheres:
+    one sphere of voxels is added around every atom). It is the same
+    field as fft_convolve(atoms_to_grid, pad_kernel) gives, as exact
+    integers instead of integers with FFT round-off.
+
     type_to_radius : dict {LAMMPS type: radius (Å)}, optional
         Default: cutoffs.TYPE_TO_RADIUS, the per-species radii fitted to the
         first g(r) peaks of the trajectory (see cutoffs.py).
 
-    Vcell[i,j,k] ≈ number of atom spheres overlapping voxel (i,j,k).
+    Vcell[i,j,k] = number of atom spheres overlapping voxel (i,j,k).
     Values > 0 → occupied; 0 → free space.
     """
     if type_to_radius is None:
@@ -133,11 +142,15 @@ def compute_Vcell(atoms, voxel_edge=VOXEL_EDGE,
 
     shape       = create_grid(atoms, voxel_edge).shape
     total_field = np.zeros(shape, dtype=np.float32)
+    types       = atoms.arrays["type"]
 
     for atom_type, radius in type_to_radius.items():
-        atom_grid = atoms_to_grid(atoms, voxel_edge, atom_type)
-        kernel    = pad_kernel(create_sphere_kernel(radius, voxel_edge), shape)
-        total_field += fft_convolve(atom_grid, kernel)
+        # voxel of every atom as in atoms_to_grid(): truncated towards zero, periodic
+        voxels = (atoms.positions[types == atom_type] / voxel_edge).astype(np.int64) % shape
+        # voxels of the sphere, centred where pad_kernel() puts them
+        kernel  = create_sphere_kernel(radius, voxel_edge)
+        offsets = np.argwhere(kernel) + [-size // 2 for size in kernel.shape]
+        add_spheres(total_field, voxels, offsets)
 
     return total_field
 

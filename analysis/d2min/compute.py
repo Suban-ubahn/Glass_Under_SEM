@@ -14,13 +14,38 @@
 # =============================================================
 
 import numpy as np
-from ase.neighborlist import neighbor_list
 
+from ckernels import d2min as d2min_kernel, neighbor_list
 from cutoffs import CUTOFF_DICT
 from utils import unwrap_positions, compute_displacements
 
 
-def compute_d2min(atoms_ref, atoms_cur, cutoff=CUTOFF_DICT, min_neighbors=4):
+def reference_bonds(atoms_ref, cutoff=CUTOFF_DICT):
+    """
+    Everything of D^2_min that depends only on the reference configuration:
+    the neighbor pairs and the reference bond vectors, grouped by central
+    atom. A series against one reference builds this once.
+
+    Returns
+    -------
+    bounds : (N+1,) int array -- the bonds of atom i are bounds[i]:bounds[i+1]
+    j_idx  : (B,) int array -- neighbor atom of every bond
+    r0     : (B, 3) array -- reference bond vectors
+    """
+    # i, j : neighbor atom-index pairs (topology fixed at the REFERENCE frame)
+    # S    : integer periodic-image shift per pair AT THE REFERENCE FRAME,
+    #        so the reference bond vector is  r0 = pos[j] - pos[i] + S @ cell
+    i_idx, j_idx, S = neighbor_list(atoms_ref, cutoff)
+    pos_ref = atoms_ref.positions
+    r0 = (pos_ref[j_idx] - pos_ref[i_idx]) + S @ atoms_ref.cell.array  # distance between neighbors
+
+    # Group neighbor pairs by central atom i.
+    order = np.argsort(i_idx, kind="stable")
+    bounds = np.searchsorted(i_idx[order], np.arange(len(atoms_ref) + 1))
+    return bounds, j_idx[order], r0[order]
+
+
+def compute_d2min(atoms_ref, atoms_cur, cutoff=CUTOFF_DICT, min_neighbors=4, bonds=None):
     """
     Compute the non-affine squared displacement D^2_min for every
     atom, between a reference configuration (t0) and a comparison
@@ -46,6 +71,9 @@ def compute_d2min(atoms_ref, atoms_cur, cutoff=CUTOFF_DICT, min_neighbors=4):
     min_neighbors : int
         Atoms with fewer neighbors than this are skipped (too few
         vectors for a stable 3x3 fit) and assigned NaN.
+    bonds : tuple, optional
+        reference_bonds(atoms_ref, cutoff) -- pass it when many frames are
+        compared with the same reference. Default: built here.
 
     Returns
     -------
@@ -75,58 +103,21 @@ def compute_d2min(atoms_ref, atoms_cur, cutoff=CUTOFF_DICT, min_neighbors=4):
     recomputed with a fresh minimum-image reduction, which is
     robust to individual atoms being rewrapped between frames.
     """
-    n_atoms = len(atoms_ref)
+    if bonds is None:
+        bonds = reference_bonds(atoms_ref, cutoff)
+    bounds, j_idx, r0 = bonds
 
-    # i, j : neighbor atom-index pairs (topology fixed at the REFERENCE frame)
-    # S    : integer periodic-image shift per pair AT THE REFERENCE FRAME,
-    #        so the reference bond vector is  r0 = pos[j] - pos[i] + S @ cell
-    i_idx, j_idx, S = neighbor_list("ijS", atoms_ref, cutoff)
+    box_cur = np.diag(atoms_cur.cell.array)  # assumes an orthogonal box (true here)
 
-    pos_ref, pos_cur = atoms_ref.positions, atoms_cur.positions
-    cell_ref, cell_cur = atoms_ref.cell.array, atoms_cur.cell.array
-    box_cur = np.diag(cell_cur)  # assumes an orthogonal box (true here)
-
-    r0 = (pos_ref[j_idx] - pos_ref[i_idx]) + S @ cell_ref  # distance between neighbors 
-
-    # Current relative vectors: fresh minimum-image reduction, NOT a
-    # reused S. This is robust even if atom i or j individually got
-    # rewrapped into a different periodic image between frames.
-    raw_r1 = pos_cur[j_idx] - pos_cur[i_idx]
-    r1 = raw_r1 - box_cur * np.round(raw_r1 / box_cur)
-
-    d2min = np.full(n_atoms, np.nan)
-    F_all = np.full((n_atoms, 3, 3), np.nan)
-
-    # Group neighbor pairs by central atom i.
-    order = np.argsort(i_idx)
-    i_sorted = i_idx[order]
-    r0_sorted, r1_sorted = r0[order], r1[order]
-    boundaries = np.searchsorted(i_sorted, np.arange(n_atoms + 1))
-
-    for atom in range(n_atoms):
-        start, end = boundaries[atom], boundaries[atom + 1]
-        if end - start < min_neighbors:
-            continue
-
-        r0_i, r1_i = r0_sorted[start:end], r1_sorted[start:end]
-
-        # Least-squares affine fit:  F = argmin_F sum_j |r1_j - F r0_j|^2
-        # Closed form:  F = X @ Y^-1
-        #   X = sum_j  r1_j (outer) r0_j
-        #   Y = sum_j  r0_j (outer) r0_j
-        X = r1_i.T @ r0_i
-        Y = r0_i.T @ r0_i
-
-        try:
-            F = X @ np.linalg.inv(Y)
-        except np.linalg.LinAlgError:
-            continue  # degenerate (near-coplanar) neighborhood, rare
-
-        residual = r1_i - r0_i @ F.T
-        d2min[atom] = np.sum(residual**2)
-        F_all[atom] = F
-
-    return d2min, F_all
+    # Per atom, in C (ckernels/_kernels.c):
+    #   r1_j = current bond vectors, fresh minimum-image reduction, NOT a reused S
+    #          (robust even if atom i or j individually got rewrapped into a
+    #          different periodic image between frames)
+    #   least-squares affine fit:  F = argmin_F sum_j |r1_j - F r0_j|^2
+    #   closed form:  F = X @ Y^-1,  X = sum_j r1_j (outer) r0_j,  Y = sum_j r0_j (outer) r0_j
+    #   D^2_min = sum_j |r1_j - F r0_j|^2
+    # Atoms with a singular Y (degenerate, near-coplanar neighborhood, rare) stay NaN.
+    return d2min_kernel(atoms_cur.positions, box_cur, bounds, j_idx, r0, min_neighbors)
 
 
 def mean_structure_positions(trajectory):
@@ -184,8 +175,9 @@ def d2min_trajectory(trajectory, t0=0, frame_step=1, cutoff=CUTOFF_DICT,
         atoms_ref = atoms_ref.copy()
         atoms_ref.positions = reference_positions
     frame_indices = list(range(0, len(trajectory), frame_step))[:max_frames]
+    bonds = reference_bonds(atoms_ref, cutoff)     # same reference for every frame
     d2min_series = [
-        compute_d2min(atoms_ref, trajectory[idx], cutoff=cutoff)[0]
+        compute_d2min(atoms_ref, trajectory[idx], cutoff=cutoff, bonds=bonds)[0]
         for idx in frame_indices
     ]
     return d2min_series, frame_indices

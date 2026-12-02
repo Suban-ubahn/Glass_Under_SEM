@@ -30,14 +30,16 @@
 # single- or double-welled, i.e. whether it's a soft spot or a TLS.
 #
 # Both methods share the same underlying statistical test
-# (bimodality_test_batch, via a small dependency-free vectorized EM
-# fit — this project's requirements.txt has no scikit-learn), applied
+# (bimodality_test_batch, via a small dependency-free EM fit in C,
+# ckernels — this project's requirements.txt has no scikit-learn), applied
 # either to per-atom cage coordinates (Method A) or per-mode
 # amplitudes (Method B).
 # =============================================================
  
 import numpy as np
- 
+
+from ckernels import em_two_gaussians
+from config import TLS_FIT_WORKERS
 from cutoffs import CUTOFF_DICT
  
  
@@ -64,12 +66,12 @@ def _batched_one_component_bic(X):
  
 def _batched_two_component_gmm(X, n_iter=100, seed=0, sigma_floor_frac=1e-3):
     """
-    Vectorized EM fit of a 2-component isotropic Gaussian mixture,
-    fit independently and SIMULTANEOUSLY for M items (atoms or modes)
-    that each carry their own (T, D) time series — no sklearn
-    dependency (not in this project's requirements.txt), and no
-    per-item Python loop, so this stays fast even for M ~ thousands
-    of atoms.
+    EM fit of a 2-component isotropic Gaussian mixture, fit
+    independently for M items (atoms or modes) that each carry their
+    own (T, D) time series — no sklearn dependency (not in this
+    project's requirements.txt). The starting values are computed here
+    for all items at once; the EM iterations run in C (ckernels), the
+    items divided among config.TLS_FIT_WORKERS threads.
  
     Parameters
     ----------
@@ -107,36 +109,10 @@ def _batched_two_component_gmm(X, n_iter=100, seed=0, sigma_floor_frac=1e-3):
     sigmas = np.stack([overall_std, overall_std], axis=1)           # (M,2)
     weights = np.full((M, 2), 0.5)
  
-    resp = np.zeros((M, T, 2))
-    loglik = np.full(M, -np.inf)
- 
-    for _ in range(n_iter):
-        log_resp = np.zeros((M, T, 2))
-        for k in range(2):
-            diff = X - means[:, k:k + 1, :]                         # (M,T,D)
-            sq = np.sum(diff ** 2, axis=2)                          # (M,T)
-            s2 = sigmas[:, k] ** 2 + 1e-300                          # (M,)
-            log_resp[:, :, k] = (
-                np.log(weights[:, k] + 1e-300)[:, None]
-                - 0.5 * D * np.log(2 * np.pi * s2)[:, None]
-                - 0.5 * sq / s2[:, None]
-            )
-        m = log_resp.max(axis=2, keepdims=True)
-        r = np.exp(log_resp - m)
-        r_sum = r.sum(axis=2, keepdims=True)
-        loglik = np.sum(m[..., 0] + np.log(r_sum[..., 0] + 1e-300), axis=1)   # (M,)
-        resp = r / r_sum                                            # (M,T,2)
- 
-        Nk = resp.sum(axis=1) + 1e-12                                # (M,2)
-        for k in range(2):
-            means[:, k, :] = np.einsum("mt,mtd->md", resp[:, :, k], X) / Nk[:, k:k + 1]
-            diff = X - means[:, k:k + 1, :]
-            sq = np.sum(diff ** 2, axis=2)
-            var = (resp[:, :, k] * sq).sum(axis=1) / (Nk[:, k] * D)
-            sigmas[:, k] = np.sqrt(np.maximum(var, sigma_floor ** 2))
-        weights = Nk / T
- 
-    labels = np.argmax(resp, axis=2)                                 # (M, T)
+    # --- EM iterations (C) ---
+    means, sigmas, weights, loglik, labels = em_two_gaussians(
+        X, means, sigmas, weights, sigma_floor, n_iter, workers=TLS_FIT_WORKERS,
+    )                                                                # labels (M, T)
     n_params = 2 * (D + 1) + 1                                       # 2 means(D) + 2 sigmas + 1 free weight
     bic = n_params * np.log(T) - 2 * loglik
  
@@ -368,21 +344,18 @@ def local_cage_series(trajectory, atom_indices=None, cutoff=CUTOFF_DICT,
  
     T = len(trajectory)
     M = len(used_atom_indices)
-    pos_traj = np.array([a.positions for a in trajectory])              # (T, N, 3)
-    box_traj = np.array([np.diag(a.cell.array) for a in trajectory])     # (T, 3)
- 
-    raw = pos_traj[:, j_idx, :] - pos_traj[:, i_idx, :]                  # (T, E, 3)
-    r = raw - box_traj[:, None, :] * np.round(raw / box_traj[:, None, :])
- 
     counts = np.bincount(rows, minlength=M).astype(float)
-    sum_r = np.zeros((T, M, 3))
-    for t in range(T):
-        np.add.at(sum_r[t], rows, r[t])                                  # scatter-add over edges only
-    mean_r = sum_r / counts[None, :, None]
- 
-    series = -mean_r[..., :n_dim]                                       # (T, M, n_dim)
+
+    # one frame at a time: apart from the result, the memory needed does not grow with T
+    series = np.empty((T, M, n_dim))
+    for t, atoms in enumerate(trajectory):
+        positions, box = atoms.positions, np.diag(atoms.cell.array)
+        raw = positions[j_idx] - positions[i_idx]                        # (E, 3)
+        r = raw - box * np.round(raw / box)
+        for d in range(n_dim):                                           # sum over each atom's own bonds
+            series[t, :, d] = -(np.bincount(rows, weights=r[:, d], minlength=M) / counts)
     series = np.transpose(series, (1, 0, 2))                            # (M, T, n_dim)
- 
+
     return series, used_atom_indices
  
  
@@ -467,8 +440,7 @@ def detect_tls_direct_2d_slices(trajectory, n_slices=10, cutoff=CUTOFF_DICT,
     """
     from analysis.soft_modes.modes import assign_z_slices
  
-    positions_3d = np.array([a.positions for a in trajectory])
-    mean_pos = positions_3d.mean(axis=0)
+    mean_pos = sum(a.positions for a in trajectory) / len(trajectory)   # (N, 3), no (T, N, 3) array
     slice_idx, z_edges = assign_z_slices(mean_pos[:, 2], n_slices=n_slices)
  
     slices = []

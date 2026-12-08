@@ -175,6 +175,17 @@ TLS_FIT_WORKERS          = None   # parallel threads of the two-Gaussian fit beh
 D2MIN_QUANTILE_THRESHOLD = 0.9    # "rearranged" = D^2_min above this quantile of its distribution
 D2MIN_TOP_FRACTION       = 0.1    # top X% by score, for enrichment comparisons
 
+# Edge effect of the mean-structure reference (analysis/d2min/compute.py: mean_reference_edge_profile;
+# analysis/d2min/comparison.py: compute_d2min_edge_effect; analysis/soft_modes/source.py: thermal_baseline_series).
+# D^2_min against the time-averaged structure is largest in the first and last frames even for a stationary trajectory,
+# because the average is built from the frames it is compared with: a frame in the middle is pulled towards it by its
+# correlated neighbours on both sides.
+D2MIN_EDGE_CORRECTION      = True   # the thermal baseline (hence every "excess") gets the predicted frame dependence of that edge effect; False = the same baseline value for every frame
+D2MIN_EDGE_MAX_LAG         = None   # largest lag (frames) of the autocovariance behind the prediction; None = T - 1. A few hundred is far faster for thousands of frames, as long as correlations die out before it
+D2MIN_EDGE_MIDDLE_FRACTION = 0.5    # "middle" of the trajectory in the edge-effect summary = this central share of the frames
+D2MIN_EDGE_DRIFT_NOISE_FACTOR = 3.0  # the part of the residual that is antisymmetric in time (first half minus last half: drift, ageing) counts as present when its rms exceeds this multiple of the sampling noise of the atom average
+D2MIN_EDGE_SHARE_TOLERANCE = 0.25   # the observed edge rise (mean D^2_min in the outer frames minus the middle ones) counts as the artefact of the time average when the predicted rise is within this relative tolerance of it
+
 
 # ------------------------------------------------------------
 # PCA temporal analysis, convergence and local (moving-window) PCA

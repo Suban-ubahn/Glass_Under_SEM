@@ -6,7 +6,7 @@
 #   2. mean-squared displacement <|u|^2>    ~ k_B T/k    (statics, no m)
 #   3. MSD ratio vs. window length (ballistic -> equilibrium crossover)
 #   4. softness == MSD (top soft modes carry ~all the variance)
-#   5. D^2_min = (thermal baseline) + (excess), per element
+#   5. D^2_min = (thermal baseline) + (edge effect of the mean-structure reference) + (excess), per element
 # =============================================================
 
 import numpy as np
@@ -17,6 +17,7 @@ from analysis.soft_modes.element_stats import print_element_table
 from cutoffs import CUTOFF_DICT
 from data_io.trajectory import load_trajectory
 from analysis.d2min.compute import compute_d2min
+from analysis.soft_modes.source import thermal_baseline_series
 from utils import unwrap_positions, compute_displacements
 
 trajectory = load_trajectory()
@@ -70,15 +71,18 @@ print("\n-- 4. variance carried by the softest modes --")
 lam = modes_from_displacements(u, masses=None, n_modes=100)["eigenvalues"]
 print(f"  top 5 modes: {lam[:5].sum() / lam.sum():.2f}, top 20 modes: {lam[:20].sum() / lam.sum():.2f} of total variance")
 
-print("\n-- 5. D^2_min = thermal baseline (n-3)<|d|^2> + excess --")
+print("\n-- 5. D^2_min (last frame) = thermal baseline (n-3)<|d|^2> + edge effect + excess --")
 atoms_ref = atoms0.copy()
 atoms_ref.positions = mean_positions
 d2min, _ = compute_d2min(atoms_ref, trajectory[-1], cutoff=CUTOFF_DICT)
 rel = ((u[:, j_idx] - u[:, i_idx]) ** 2).sum(-1).mean(0)       # <|u_j - u_i|^2> per pair
 baseline = (cn - 3) * np.bincount(i_idx, weights=rel, minlength=len(atoms0)) / cn
+# The last frame is an edge frame of the mean-structure reference: its D^2_min is raised by the predicted edge effect
+# (config.D2MIN_EDGE_CORRECTION; analysis/d2min/compute.py, mean_reference_edge_profile), 0 if that is switched off.
+edge = thermal_baseline_series(trajectory, i_idx, j_idx, cn, elements, reference="mean")[-1] - baseline
 print_element_table({
-    el: {"D2min": by_el(d2min)[el], "baseline": by_el(baseline)[el],
-         "excess": by_el(d2min)[el] - by_el(baseline)[el],
+    el: {"D2min": by_el(d2min)[el], "baseline": by_el(baseline)[el], "edge": by_el(edge)[el],
+         "excess": by_el(d2min)[el] - by_el(baseline)[el] - by_el(edge)[el],
          "D2min/CN [1e-2]": by_el(d2min / cn)[el] * 1e2}
     for el in species
 })

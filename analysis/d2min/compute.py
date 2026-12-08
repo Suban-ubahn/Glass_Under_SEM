@@ -13,7 +13,10 @@
 #   deformation in amorphous solids. Phys. Rev. E, 57, 7192-7205.
 # =============================================================
 
+import functools
+
 import numpy as np
+from scipy.fft import irfft, next_fast_len, rfft
 
 from ckernels import d2min as d2min_kernel, neighbor_list
 from cutoffs import CUTOFF_DICT
@@ -226,3 +229,147 @@ def d2min_consecutive_trajectory(trajectory, cutoff=CUTOFF_DICT):
         cumulative[k] = cumulative[k - 1] + d2min_series[k - 1]
 
     return d2min_series, cumulative
+
+
+# =============================================================
+# Edge effect of the mean-structure reference
+#
+# D^2_min of frame t against the TIME-AVERAGED structure is not stationary even when the trajectory is: the average is
+# built from the very frames it is compared with. A frame in the middle has correlated neighbours on both sides that
+# pull the average towards it; the first and the last frame have them on one side only and lie farther from the
+# average. For one coordinate x of a bond vector with autocovariance c(|t-s|), averaged over T frames:
+#
+#     E|x(t) - mean(x)|^2  =  c(0) - (2/T) sum_s c(t-s) + (1/T^2) sum_s sum_s' c(s-s')   =: G(t)
+#
+# U-shaped, equal at both ends (time-reversal symmetry), as wide as the correlation time. D^2_min is a quadratic form
+# of these displacements, so its expectation follows G(t) (normalised to a time average of 1: shape g(t)). Whatever
+# else is not stationary -- drift, ageing, real rearrangements -- comes on top of it and is NOT part of g(t).
+#
+# c(k) has to come from the same centred data, and centring biases a sample autocovariance (it removes the
+# zero-frequency part). That bias is a known linear map of c (_centred_lagsum_matrix), so c is found by inverting it
+# instead of reading the sample autocovariance off directly (which, tested on synthetic series, under-predicts the edge
+# rise by 25-55 %). The map is singular only along c = const, which centring removes completely and G(t) does not
+# depend on.
+# =============================================================
+
+_EDGE_RCOND = 1e-6              # relative cut-off of the singular values when inverting the centring map (numerical tolerance)
+_EDGE_CHUNK_BYTES = 2 ** 28     # working memory of one chunk of bonds in mean_reference_edge_profile
+
+
+def bond_pair_types(elements, i_idx, j_idx):
+    """
+    Element-pair class of every bond (i, j), unordered (Cu-Zr == Zr-Cu).
+
+    Returns (bond_type (B,) int in 0..P-1, labels list of P strings such as "Cu-Zr").
+    """
+    elements = np.asarray(elements)
+    names, codes = np.unique(elements, return_inverse=True)
+    k = len(names)
+    lo = np.minimum(codes[i_idx], codes[j_idx])
+    hi = np.maximum(codes[i_idx], codes[j_idx])
+    pair, bond_type = np.unique(lo * k + hi, return_inverse=True)
+    labels = [f"{names[p // k]}-{names[p % k]}" for p in pair]
+    return bond_type.reshape(-1), labels
+
+
+def mean_reference_displacements(trajectory):
+    """(T, N, 3) displacement of every atom from its time-average position (positions unwrapped first)."""
+    positions = np.array([a.positions for a in trajectory])
+    box = np.array([a.cell.array.diagonal() for a in trajectory])
+    u, _ = compute_displacements(unwrap_positions(positions, box))
+    return u
+
+
+def _edge_shape(c):
+    """G(t) of the header from an autocovariance c(0..T-1), normalised to a time average of 1."""
+    T = len(c)
+    cum = np.cumsum(c)
+    r = cum + cum[::-1] - c[0]                    # r(t) = sum_s c(|t-s|)
+    G = c[0] - 2.0 * r / T + r.sum() / T ** 2
+    mean = G.mean()
+    return G / mean if mean > 0 else np.ones(T)
+
+
+def _centred_lagsum_matrix(T, max_lag):
+    """
+    A (max_lag+1, max_lag+1) with  E[ sum_s d_s d_{s+k} ] = sum_k' A[k, k'] c(k'),  d = x - mean(x) over T frames,
+    c(k') = 0 beyond max_lag.
+    """
+    L = max_lag
+    kp = np.arange(L + 1)[None, :]
+    t = np.arange(T)[:, None]
+    r = (kp <= t).astype(float) + (kp <= T - 1 - t) - (kp == 0)          # r(t) = sum_s c(|t-s|), per basis vector
+    R = np.cumsum(r, axis=0)
+    S = R[-1]
+    k = np.arange(L + 1)
+    sum_r = R[T - 1 - k] + S[None, :] - np.where(k[:, None] == 0, 0.0, R[np.maximum(k - 1, 0)])
+    return (T - k)[:, None] * np.eye(L + 1) - sum_r / T + (T - k)[:, None] * S[None, :] / T ** 2
+
+
+@functools.lru_cache(maxsize=2)
+def _centred_lagsum_pinv(T, max_lag):
+    """Weighted pseudo-inverse of _centred_lagsum_matrix (weights 1/sqrt(T-k): the noise of a lag sum grows with T-k)."""
+    w = 1.0 / np.sqrt(T - np.arange(max_lag + 1))
+    return np.linalg.pinv(_centred_lagsum_matrix(T, max_lag) * w[:, None], rcond=_EDGE_RCOND), w
+
+
+def mean_reference_edge_profile(u, i_idx, j_idx, bond_type, max_lag=None):
+    """
+    Predicted frame dependence of D^2_min against the mean structure for a STATIONARY trajectory (see the header of
+    this section), per element pair of the bonds, and the same profile as it is actually observed.
+
+    The autocovariance of the bond displacement delta_ij = u_j - u_i is pooled over all bonds of an element pair (thousands
+    of bonds: a single bond's own autocovariance would absorb the very rearrangements the comparison is after).
+
+    Parameters
+    ----------
+    u : (T, N, 3) displacements about the mean structure (mean_reference_displacements)
+    i_idx, j_idx : (B,) bond atom indices (neighbor_list "ij", every bond in both directions)
+    bond_type : (B,) element-pair class of every bond (bond_pair_types)
+    max_lag : largest lag (frames) of the fitted autocovariance; None = T - 1. Smaller is much faster for thousands of
+        frames, but biases the prediction when correlations reach beyond it.
+
+    Returns dict
+      shape         (P, T) predicted g(t): expected |delta|^2 of frame t over its time average (time average = 1)
+      observed      (P, T) the same profile measured: mean_bonds |delta(t)|^2 over its time average
+      n_bonds       (P,)
+      bond_variance (B,) time average of |delta_ij|^2 of every bond (A^2)
+      bond_type     (B,) class index into the first axis of shape / observed
+      max_lag       lag actually used
+    """
+    u = np.asarray(u, dtype=float)
+    T, dim = u.shape[0], u.shape[2]
+    _, inv = np.unique(np.asarray(bond_type), return_inverse=True)
+    inv = inv.reshape(-1)
+    P, B = int(inv.max()) + 1, len(i_idx)
+    L = T - 1 if max_lag is None else int(min(max_lag, T - 1))
+
+    n_bonds = np.bincount(inv, minlength=P)
+    n_fft = next_fast_len(2 * T - 1, real=True)             # zero-padded: no periodic wrap-around of the lags
+    power = np.zeros((P, n_fft // 2 + 1))   # pooled power spectrum of the bond displacements
+    sq = np.zeros((P, T))                   # sum over bonds of |delta(t)|^2
+    var = np.empty(B)
+    chunk = max(1, int(_EDGE_CHUNK_BYTES // (40 * T * dim)))
+    for s in range(0, B, chunk):
+        sl = slice(s, min(s + chunk, B))
+        d = u[:, j_idx[sl]] - u[:, i_idx[sl]]                      # (T, b, 3)
+        var[sl] = (d ** 2).sum(-1).mean(0)
+        cls = inv[sl]
+        for p in np.unique(cls):
+            x = d[:, cls == p].reshape(T, -1)
+            spectrum = rfft(x, n=n_fft, axis=0)
+            power[p] += (spectrum.real ** 2 + spectrum.imag ** 2).sum(1)
+            sq[p] += (x ** 2).sum(1)
+
+    m = sq / n_bonds[:, None]
+    observed = m / m.mean(1, keepdims=True)
+    if T < 3:
+        shape = np.ones((P, T))
+    else:
+        lagsum = irfft(power, n=n_fft, axis=1)[:, :T] / n_bonds[:, None]     # sum_s delta_s . delta_{s+k}, per bond
+        pinv, w = _centred_lagsum_pinv(T, L)
+        c = np.zeros((P, T))
+        c[:, :L + 1] = (pinv @ (lagsum[:, :L + 1].T * w[:, None])).T
+        shape = np.array([_edge_shape(c[p]) for p in range(P)])
+    return {"shape": shape, "observed": observed, "n_bonds": n_bonds, "bond_variance": var,
+            "bond_type": inv, "max_lag": L}

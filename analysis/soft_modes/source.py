@@ -21,7 +21,13 @@
 #   excess_i(t) = D^2_min,i(0 -> t) - baseline_i(t).
 #   With the MEAN STRUCTURE as reference (default; D^2_min of frame t vs.
 #   the mean structure) there is no lag: E|delta_ij|^2 = C_ij(0) and
-#       baseline_i = (n_i - 3) * mean_j C_ij(0),   the same for every frame.
+#       baseline_i = (n_i - 3) * mean_j C_ij(0),   the same for every frame
+#   -- except for the edge effect of that reference: the mean is built from the frames it is compared with, so the
+#   first and last frames lie farther from it than the middle ones even in a stationary trajectory. With
+#   config.D2MIN_EDGE_CORRECTION the baseline therefore gets the predicted frame dependence g_p(t) of the element
+#   pair p of every bond (analysis/d2min/compute.py, mean_reference_edge_profile; the time average of g_p is 1, so
+#   the time-averaged baseline is unchanged):
+#       baseline_i(t) = (n_i - 3) * mean_j C_ij(0) g_p(ij)(t).
 #   Every test is run on the raw field AND on the excess.
 #
 #   Null model.  Soft labels are permuted among atoms with the same
@@ -41,14 +47,32 @@ from ase.neighborlist import neighbor_list
 from scipy.fft import irfft, next_fast_len, rfft
 
 from utils import unwrap_positions, compute_displacements
+from config import D2MIN_EDGE_CORRECTION, D2MIN_EDGE_MAX_LAG
+
+
+def thermal_baseline_from_profile(profile, i_idx, n_neighbors):
+    """
+    (flat (N,), series (T, N)) thermal baseline of every atom from a mean_reference_edge_profile() result: the constant
+    (n_i - 3) * mean_j C_ij(0), and the same with every bond weighted by the predicted frame dependence of its element
+    pair (edge effect of the mean-structure reference, see header). The time average of series is flat.
+    """
+    N = len(n_neighbors)
+    var, kind = profile["bond_variance"], profile["bond_type"]
+    per_atom_type = np.stack([np.bincount(i_idx, weights=var * (kind == p), minlength=N)
+                              for p in range(profile["shape"].shape[0])]) / n_neighbors     # (P, N)
+    flat = (n_neighbors - 3) * per_atom_type.sum(0)
+    series = (n_neighbors - 3)[None, :] * (profile["shape"].T @ per_atom_type)
+    return flat, series
 
 
 def thermal_baseline_series(trajectory, i_idx, j_idx, n_neighbors, elements, reference="mean",
-                            frame_chunk=64, bond_chunk=500):
+                            frame_chunk=64, bond_chunk=500, edge_correction=None):
     """(T, N) expected thermal D^2_min of every atom (see header).
     reference : "mean" (D^2_min vs. the mean structure) or "first" (D^2_min(0 -> t))
     frame_chunk ("mean"), bond_chunk ("first") : frames / bonds whose delta_ij are held at once (memory
-    only; delta for all frames and bonds together would be T x B x 3 values)."""
+    only; delta for all frames and bonds together would be T x B x 3 values).
+    edge_correction : reference="mean" only: give the baseline the predicted frame dependence of the mean-structure
+        reference (None = config.D2MIN_EDGE_CORRECTION; False = the same value for every frame)"""
     T, N = len(trajectory), len(n_neighbors)
     i_idx, j_idx = np.asarray(i_idx), np.asarray(j_idx)
     positions = np.array([a.positions for a in trajectory])
@@ -56,6 +80,14 @@ def thermal_baseline_series(trajectory, i_idx, j_idx, n_neighbors, elements, ref
     u, _ = compute_displacements(unwrap_positions(positions, box))
     del positions, box
     n_bonds = len(i_idx)
+
+    if edge_correction is None:
+        edge_correction = D2MIN_EDGE_CORRECTION
+    if reference == "mean" and edge_correction:
+        from analysis.d2min.compute import bond_pair_types, mean_reference_edge_profile
+        bond_type, _ = bond_pair_types(elements, i_idx, j_idx)
+        profile = mean_reference_edge_profile(u, i_idx, j_idx, bond_type, max_lag=D2MIN_EDGE_MAX_LAG)
+        return thermal_baseline_from_profile(profile, i_idx, n_neighbors)[1]
 
     if reference == "mean":
         total = np.zeros(n_bonds)                                       # sum over t of |delta_ij(t)|^2

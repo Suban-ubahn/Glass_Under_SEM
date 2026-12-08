@@ -54,13 +54,14 @@ from config import (
 from cutoffs import CUTOFF_DICT
 from data_io.trajectory import load_trajectory
 from analysis.d2min.compute import d2min_trajectory
+from analysis.d2min.comparison import compute_d2min_edge_effect, print_d2min_edge_effect
 from utils import get_output_dir, unwrap_positions, compute_displacements
 from visualization.plot import (
     plot_participation_spectrum, plot_mode_atom_distribution_by_element, plot_softness_map,
     plot_mode_amplitude_distribution, plot_roc_curve, plot_soft_tls_scatter,
     plot_distribution_by_element, plot_d2min_by_soft_neighbours, plot_mode_amplitude_grid,
     plot_softness_distribution_by_hole_proximity, plot_softness_distribution_by_defect_degree,
-    plot_softness_hole_distance, plot_softness_defect_comparison,
+    plot_softness_hole_distance, plot_softness_defect_comparison, plot_d2min_edge_effect,
 )
 from visualization.animate import animate_d2min_softness_side_by_side
 
@@ -365,6 +366,14 @@ if __name__ == "__main__":
     # baseline (soft atoms vibrate more, which alone inflates their
     # surroundings), against a null with soft labels permuted within
     # (element, CN) groups.
+    # D^2_min of the mean-structure reference is largest in the first and last frames for a reason that has nothing to do
+    # with rearrangements (the mean is built from the frames it is compared with). How much of it that is, and what is
+    # left, before the final frame is used below; the "excess" has the predicted part subtracted
+    # (config.D2MIN_EDGE_CORRECTION).
+    edge_effect = compute_d2min_edge_effect(trajectory, d2min_series, cutoff=CUTOFF_DICT)
+    print_d2min_edge_effect(edge_effect)
+    plot_d2min_edge_effect(edge_effect, save_path=os.path.join(OUTPUT_DIR, "d2min_edge_effect.png"))
+
     print("\n=== Are soft atoms sources of plastic activity? ===")
     print("  (raw = D^2_min; excess = D^2_min minus its thermal baseline)")
     labels = {"raw": "raw", "excess": "excess"}

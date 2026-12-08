@@ -600,6 +600,49 @@ def plot_d2min_defect_comparison(stats, save_path=None):
     return fig, ax
 
 
+def plot_d2min_edge_effect(edge, save_path=None):
+    """
+    Edge effect of the mean-structure reference (analysis.d2min.comparison.compute_d2min_edge_effect).
+
+    Left: mean D^2_min over the atoms per frame minus its time average (observed), the part of it that the time-average
+    artefact predicts, and what is left. Right: the same comparison on the level of the bonds -- |delta|^2 of the bonds of
+    every element pair, relative to its time average, measured and predicted. A residual that stays at zero means the
+    frame dependence is the artefact; a trend or bump in it is something else.
+    """
+    if save_path is None:
+        save_path = os.path.join(OUTPUT_DIR, "d2min_edge_effect.png")
+    fig, ax = plt.subplots(1, 2, figsize=(14, 5))
+
+    frames, s = edge["frames"], edge["summary"]
+    ax[0].plot(frames, edge["observed"], color="black", label="observed (mean D²_min - time average)")
+    ax[0].plot(frames, edge["predicted"], color="crimson", ls="--", label="predicted by the time-average artefact")
+    ax[0].plot(frames, edge["residual"], color="steelblue", label="residual (observed - predicted)")
+    ax[0].axhline(0, color="0.6", lw=0.8)
+    ax[0].set_xlabel("Frame")
+    ax[0].set_ylabel("Mean D²_min minus its time average (Å²)")
+    ax[0].set_title(f"D²_min relative to the mean structure: edge rise {s['edge_rise_observed']:+.3f} Å² observed, "
+                    f"{s['edge_rise_predicted']:+.3f} Å² predicted", fontsize=10)
+    ax[0].legend()
+
+    b = edge["bond"]
+    colors = cm.viridis(np.linspace(0, 0.85, len(b["labels"])))
+    for p, label in enumerate(b["labels"]):
+        ax[1].plot(frames, b["observed"][p], color=colors[p], lw=1, alpha=0.6, label=f"{label} observed")
+        ax[1].plot(frames, b["shape"][p], color=colors[p], ls="--", label=f"{label} predicted")
+    ax[1].set_xlabel("Frame")
+    ax[1].set_ylabel("Mean |Δu_ij|² / its time average")
+    ax[1].set_title("bond displacements relative to the mean structure: observed vs. stationary prediction", fontsize=10)
+    ax[1].legend()
+    fig.tight_layout()
+
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    plt.savefig(save_path, dpi=300)
+    plt.close()
+    print(f"Saved: {save_path}")
+
+    return fig, ax
+
+
 def _smooth_series(y, window=7, polyorder=2):
     """
     Savitzky-Golay smoothing for display only (doesn't touch the

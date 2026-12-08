@@ -98,8 +98,12 @@ def _pca(X, k):
 def _shift_columns(X, rng):
     """Null data: every column shifted circularly in time by its own random amount."""
     T, P = X.shape
-    rows = (np.arange(T)[:, None] + rng.integers(1, T, size=P)[None, :]) % T
-    return X[rows, np.arange(P)[None, :]]
+    shifts = rng.integers(1, T, size=P)
+    out = np.empty_like(X, order="C")
+    for s in range(0, P, 1024):                       # a block of columns at a time: no (T, P) index array
+        cols = np.arange(s, min(s + 1024, P))
+        out[:, cols] = X[(np.arange(T)[:, None] + shifts[None, cols]) % T, cols[None, :]]
+    return out
 
 
 def _split_half(X, k):
@@ -126,19 +130,13 @@ def _effective_frames(X):
     negative value). T_eff = T for frames that are independent.
     """
     T, P = X.shape
-    Z = X - X.mean(axis=0)
-    # power spectrum of every coordinate, a block of columns at a time: the complex spectrum of the whole matrix
-    # is two more copies of it (and its real/imaginary squares two more), the same numbers in much less memory
-    power = None
     block = max(1, 2 ** 23 // T)
+    total = np.zeros(T + 1)                            # power spectrum summed over the coordinates, block by block
     for s in range(0, P, block):
-        F = np.fft.rfft(Z[:, s:s + block], n=2 * T, axis=0)
-        if power is None:       # same memory layout as the FFT of the whole matrix (it depends on the numpy version)
-            power = np.empty((T + 1, P), order="F" if (F.flags.f_contiguous and not F.flags.c_contiguous) else "C")
-        power[:, s:s + block] = F.real ** 2 + F.imag ** 2
-    del Z, F
-    acf = np.fft.irfft(power.sum(axis=1), n=2 * T)[:T]
-    del power
+        Z = X[:, s:s + block] - X[:, s:s + block].mean(axis=0)
+        F = np.fft.rfft(Z, n=2 * T, axis=0)
+        total += (F.real ** 2 + F.imag ** 2).sum(axis=1)
+    acf = np.fft.irfft(total, n=2 * T)[:T]
     r = acf / acf[0] * T / (T - np.arange(T))        # unbiased autocorrelation
     neg = np.where(r[1:] < 0)[0]
     kmax = T - 1 if len(neg) == 0 else neg[0] + 1

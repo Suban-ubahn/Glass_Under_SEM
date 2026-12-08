@@ -178,6 +178,8 @@
 #         next step and is not done here).
 # =============================================================
 
+import pickle
+import tempfile
 import warnings
 
 import numpy as np
@@ -402,7 +404,7 @@ def _check_centred(X):
 
 
 def local_pca(u, masses=None, windows=None, window_size=15, step=1,
-              store_eigenvectors=True, chunk=256, position=None):
+              store_eigenvectors=True, chunk=64, position=None):
     """
     Covariance matrix and FULL eigen-decomposition of every window (see the file header).
 
@@ -429,8 +431,8 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
     """
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
-    X = _flat(u, masses)
-    _check_centred(X)
+    flat = u.reshape(T, N * D)
+    _check_centred(flat)
     if windows is None:
         windows = index_windows(N, window_size, step)
     windows = np.asarray(windows, dtype=int)
@@ -449,7 +451,9 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
     V_all = np.empty((n_win, K, K)) if store_eigenvectors else None
     for s in range(0, n_win, chunk):
         c = cols[s:s + chunk]
-        Xw = np.moveaxis(X[:, c], 1, 0)                           # (c, T, K)
+        Xw = flat[:, c]                                           # (T, c, K), a copy
+        Xw *= sqrt_m[c][None]                                     # mass weighted in place
+        Xw = np.moveaxis(Xw, 1, 0)                                # (c, T, K)
         C = np.matmul(Xw.transpose(0, 2, 1), Xw) / T              # (c, K, K)
         lam, V = np.linalg.eigh(0.5 * (C + C.transpose(0, 2, 1)))
         lam, V = lam[:, ::-1], V[:, :, ::-1]                      # descending
@@ -479,22 +483,49 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
 # Full-system reference
 # ------------------------------------------------------------
 
+def _pca_gram(flat, w, k, block=1024):
+    """
+    pca_reliability._pca() of X = flat * w (T < P) from the eigen-decomposition of X X^T (T, T): all eigenvalues
+    (S^2 / T) and the top-k eigenvectors (P, k; sign arbitrary, as in the SVD). X is only formed block by block.
+    """
+    T, P = flat.shape
+    def columns(s):
+        return flat[:, s:s + block] if w is None else flat[:, s:s + block] * w[s:s + block]
+    G = np.zeros((T, T))
+    for s in range(0, P, block):
+        X = columns(s)
+        G += X @ X.T
+    mu, U = np.linalg.eigh(G)
+    del G
+    mu = np.maximum(mu[::-1], 0.0)
+    U = U[:, ::-1][:, :k].copy()
+    V = np.empty((P, k), order="F")
+    for s in range(0, P, block):
+        V[s:s + block] = columns(s).T @ U
+    V /= np.linalg.norm(V, axis=0)
+    return mu / T, V
+
+
 def global_reference(u, masses=None, n_modes=20, overwrite_u=False):
     """
-    Full-system PCA in the same convention (SVD of X; identical to modes_from_displacements()
-    up to the 1/sqrt(m) rescaling of the eigenvectors).
+    Full-system PCA in the same convention (that of the SVD of X; identical to modes_from_displacements()
+    up to the 1/sqrt(m) rescaling of the eigenvectors). With fewer frames than coordinates it is computed
+    from X X^T (_pca_gram), which needs far less memory than the SVD of X.
 
     Returns dict: eigenvalues (T-1,) all non-zero ones; eigenvectors (P, n_modes) unit vectors
     in the mass-weighted space; participation (n_modes,) of the real-space vectors (PR over all N
     atoms, modes.participation_ratios); n_participating = PR * N; n_atoms, n_dim, n_frames.
-    overwrite_u: weight in place in u (saves a copy of the (T, N*D) matrix); u must not be used afterwards.
+    overwrite_u: u is not needed afterwards: with T >= N*D (SVD of X) the weighting is done in place in u
+    (saves a copy of the (T, N*D) matrix).
     """
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
-    X = _flat(u, masses, overwrite_u=overwrite_u)
     k = max(1, min(n_modes, T - 1))
-    lam, V = _pca(X, k)
-    del X
+    if T < N * D:                                       # fewer frames than coordinates: via the (T, T) Gram matrix
+        w = None if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
+        lam, V = _pca_gram(u.reshape(T, N * D), w, k)
+    else:
+        lam, V = _pca(_flat(u, masses, overwrite_u=overwrite_u), k)
     sqrt_m = np.ones(N * D) if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
     Vr = V / sqrt_m[:, None]
     Vr = Vr / np.linalg.norm(Vr, axis=0, keepdims=True)
@@ -1108,7 +1139,7 @@ def detect_participation_dips(curve, prominence=0.3, rel_height=0.5, search=None
 # ------------------------------------------------------------
 
 def _analyze(u, masses, windows, cfg, partners=None, position=None, local=None, overwrite_u=False):
-    # overwrite_u: u is not needed by the caller afterwards (the null data sets), the global PCA weights it in place
+    # overwrite_u: u is not needed by the caller afterwards (the null data sets), the global PCA may weight it in place
     if local is None:
         local = local_pca(u, masses, windows=windows, store_eigenvectors=True, position=position)
     glob = global_reference(u, masses, cfg["n_global_modes"], overwrite_u=overwrite_u)
@@ -1243,6 +1274,10 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         rng = np.random.default_rng(seed)
         flat = u.reshape(T, N * D)
         sums, meds = [], []
+        # the results of the real data are not needed during the null runs: parked in a temporary file
+        parked = tempfile.TemporaryFile(dir=".")
+        pickle.dump((local, comp, cons, trk), parked, protocol=5)
+        local = comp = cons = trk = None
         for _ in range(n_null):
             un = _shift_columns(flat, rng).reshape(T, N, D)
             lo, _, co, cs, tr = _analyze(un, masses, windows, cfg, partners, position, overwrite_u=True)
@@ -1253,6 +1288,9 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         null["window_median"] = {k: np.stack([m[k] for m in meds]) for k in summary_median}
         null["quantile"] = null_quantile
         null["n_null"] = n_null
+        parked.seek(0)
+        local, comp, cons, trk = pickle.load(parked)
+        parked.close()
 
     if not keep_eigenvectors:
         local = {k: v for k, v in local.items() if k != "eigenvectors_mw"}

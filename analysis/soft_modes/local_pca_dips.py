@@ -155,7 +155,7 @@ def _projection_axes(rel):
 # ------------------------------------------------------------
 
 def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, max_modes=6,
-                          quantiles=(0.05, 0.5, 0.95), top_atoms=5, seed=0):
+                          quantiles=(0.05, 0.5, 0.95), top_atoms=5, seed=0, chunk=64):
     """
     Look at the modes at the detected dips of res["dips"] (local_pca.local_pca_analysis(..., dip_prominence=...)).
 
@@ -164,6 +164,7 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
     res : result of local_pca_analysis(); u, masses : the arrays it was computed from; symbols (N,) element of each
     atom; mean_positions (N, D), box (D,) the time-averaged positions and orthorhombic cell edges; cutoff : see
     atom_environment(). max_modes, quantiles, top_atoms : see config.LOCAL_PCA_DIP_*.
+    chunk : windows whose displacements are held at the same time (memory only).
 
     Returns dict:
       modes (M,)                 investigated detected modes (ascending); truncated (bool) if more were detected
@@ -212,11 +213,18 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
     cols = res["local"]["columns"]
 
     # ---- statistics over all windows, for every detected mode
-    Xw = np.moveaxis(X[:, cols], 1, 0)                                       # (n_win, T, K)
+    # excess kurtosis of P(a_n/sigma_n) of every mode in every window. The displacements of all windows together
+    # are an (n_win, T, K) array (35 GiB at 10400 windows, 5001 frames, K = 90): formed `chunk` windows at a time
+    kur_all = np.empty((M, n_win))
+    for s in range(0, n_win, chunk):
+        Xw = np.moveaxis(X[:, cols[s:s + chunk]], 1, 0)                      # (chunk, T, K)
+        for k, m in enumerate(modes):
+            a = np.einsum("wtk,wk->wt", Xw, np.asarray(V_all[s:s + chunk, :, m], float))
+            a_std = (a - a.mean(axis=1, keepdims=True)) / np.maximum(a.std(axis=1, keepdims=True), 1e-300)
+            kur_all[k, s:s + chunk] = kurtosis(a_std, axis=1)
+    del Xw
     for k, m in enumerate(modes):
         Vm = np.asarray(V_all[:, :, m], float)                               # (n_win, K)
-        a = np.einsum("wtk,wk->wt", Xw, Vm)
-        a_std = (a - a.mean(axis=1, keepdims=True)) / np.maximum(a.std(axis=1, keepdims=True), 1e-300)
         Vr = Vm.reshape(n_win, n, D)
         if sqrt_m is not None:
             Vr = Vr / sqrt_m[windows][:, :, None]
@@ -227,7 +235,7 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
         sid_w = sid_all[windows]                                             # (n_win, n)
         norm_share = np.stack([(p * (sid_w == s)).sum(axis=1) for s in range(len(species))], axis=1)
         atom_share = np.stack([(sid_w == s).mean(axis=1) for s in range(len(species))], axis=1)
-        kur = kurtosis(a_std, axis=1)
+        kur = kur_all[k]
         all_cn = env["cn"]
         rank = np.searchsorted(np.sort(all_cn), env["cn"][dom], side="right") / len(all_cn)
         out["windows_all"][int(m)] = {
@@ -242,7 +250,6 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
             "dominant_cn_rank": float(rank.mean()),
             "excess_kurtosis_median": float(np.median(kur)), "excess_kurtosis_q": np.percentile(kur, [5, 95])}
 
-    del Xw
     # ---- representative windows
     window = np.zeros((M, 3), dtype=int)
     centre = np.zeros((M, 3), dtype=int)

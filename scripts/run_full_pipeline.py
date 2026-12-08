@@ -18,8 +18,15 @@
 #   pca_global   full-system PCA = soft modes, TLS, comparison with D2min, per-element statistics, soft atoms
 #                as sources of D2min, softness vs. holes and defects (scripts/run_soft_mode_tls_pipeline.py).
 #                No distribution animations; the animation of the two 3D maps (D2min and softness) is kept.
-#   pca_local    moving-window PCA next to the full-system one, and its softness vs. holes and defects
-#                (scripts/run_local_pca.py)
+#   pca_local    moving-window PCA next to the full-system one (scripts/run_local_pca.py); saves local_pca.npz
+#   pca_local_softness
+#                softness of the local PCA vs. holes and defects (scripts/run_local_pca.py). A stage of its own:
+#                it takes the windows from local_pca.npz (the local PCA is not computed again), and it is hours of
+#                eigendecompositions -- progress is printed and the running result is saved to local_softness.npz
+#                (a stopped stage goes on from there, a finished one is read back). Run it alone
+#                (--only pca_local_softness): then one thread per numeric library is set before numpy is loaded,
+#                which the decomposition needs (with several threads inside every worker it was 100 times slower);
+#                a speed check at its start stops it with a message if the decomposition is still far too slow
 #
 # Not included: PCA convergence and reliability, 4D-STEM simulation, pypty.
 #
@@ -30,6 +37,7 @@
 #
 #   python scripts/run_full_pipeline.py                  every stage
 #   python scripts/run_full_pipeline.py --only d2min pca_local
+#   python scripts/run_full_pipeline.py --only pca_local_softness     the softness of an existing local_pca.npz
 #   python scripts/run_full_pipeline.py --skip holes defects
 #   python scripts/run_full_pipeline.py --resume          leave out the stages a former run has finished
 # A stage that fails does not stop the others; the exit status is 1 if any did. Every finished stage leaves the
@@ -42,9 +50,37 @@ import os
 import time
 import traceback
 
+import sys
+
+
+def _requested_only(argv):
+    """The stage names after --only on the command line (needed before numpy is imported, i.e. before argparse runs)."""
+    names = []
+    for i, arg in enumerate(argv):
+        if arg == "--only":
+            for name in argv[i + 1:]:
+                if name.startswith("-"):
+                    break
+                names.append(name)
+        elif arg.startswith("--only="):
+            names.append(arg.split("=", 1)[1])
+    return names
+
+
+# The stage pca_local_softness is one 90 x 90 eigendecomposition per window and frame, in parallel threads. It needs ONE
+# thread per numeric library: with several BLAS / OpenMP threads inside every worker it was 100 times slower on the
+# home PC. The libraries read these variables when numpy is imported, so they are set here, before it (a value set in
+# the shell, e.g. OMP_NUM_THREADS=8, is replaced). Only for a run of that stage alone: the other stages use the threads of BLAS.
+if _requested_only(sys.argv[1:]) == ["pca_local_softness"]:
+    for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[_name] = "1"
+
 import numpy as np
 
-from analysis.d2min.comparison import compute_d2min_defect_stats, compute_d2min_hole_distance_stats
+from analysis.d2min.comparison import (
+    compute_d2min_defect_stats, compute_d2min_edge_effect, compute_d2min_hole_distance_stats,
+    print_d2min_edge_effect,
+)
 from analysis.d2min.compute import compute_d2min, d2min_trajectory, mean_structure_positions
 from analysis.projection_maps import (
     build_cumulative_maps, compare_abtem_to_projection_maps, compute_cross_correlation,
@@ -107,7 +143,7 @@ from visualization.animate import (
 )
 from visualization.plot import (
     plot_cross_correlation, plot_d2min_by_soft_neighbours, plot_d2min_defect_comparison,
-    plot_d2min_hole_distance, plot_d2min_histogram, plot_d2min_map, plot_dip_eigenvectors,
+    plot_d2min_edge_effect, plot_d2min_hole_distance, plot_d2min_histogram, plot_d2min_map, plot_dip_eigenvectors,
     plot_distribution_by_element, plot_global_participation, plot_local_consistency,
     plot_local_consistency_landscapes, plot_local_participation, plot_local_pca_spectra,
     plot_local_vs_global, plot_map, plot_mode_amplitude_distribution, plot_mode_amplitude_grid,
@@ -119,7 +155,7 @@ from visualization.plot import (
 
 OUTPUT_DIR = get_output_dir()      # outputs/run_full_pipeline_<tag>/
 
-STAGES = ("holes", "defects", "projection", "abtem", "d2min", "pca_global", "pca_local")
+STAGES = ("holes", "defects", "projection", "abtem", "d2min", "pca_global", "pca_local", "pca_local_softness")
 
 
 def _out(name):
@@ -269,6 +305,8 @@ def stage_d2min(trajectory):
     # comparisons (scripts/run_d2min_defect_comparison.py, scripts/run_d2min_hole_comparison.py)
     stats = compute_d2min_defect_stats(trajectory)
     plot_d2min_defect_comparison(stats)
+    print_d2min_edge_effect(stats["edge_effect"])      # edge effect of the mean-structure reference
+    plot_d2min_edge_effect(stats["edge_effect"], save_path=_out("d2min_edge_effect.png"))
 
     stats = compute_d2min_hole_distance_stats(trajectory, n_bins=PIPELINE_D2MIN_HOLE_N_BINS)
     plot_d2min_hole_distance(stats, smooth=PIPELINE_D2MIN_HOLE_SMOOTH)
@@ -539,6 +577,14 @@ def stage_pca_global(trajectory):
     #   fixed starting frame, so it uses D^2_min(0 -> t))
     # Raw D^2_min and D^2_min minus its thermal baseline, against a null with soft labels permuted within
     # (element, CN) groups.
+    # D^2_min of the mean-structure reference is largest in the first and last frames for a reason that has nothing to do
+    # with rearrangements (the mean is built from the frames it is compared with). How much of it that is, and what is
+    # left, before the final frame is used below; the "excess" has the predicted part subtracted
+    # (config.D2MIN_EDGE_CORRECTION).
+    edge_effect = compute_d2min_edge_effect(trajectory, d2min_series, cutoff=CUTOFF_DICT)
+    print_d2min_edge_effect(edge_effect)
+    plot_d2min_edge_effect(edge_effect, save_path=_out("d2min_edge_effect.png"))
+
     print("\n=== Are soft atoms sources of plastic activity? ===")
     print("  (raw = D^2_min; excess = D^2_min minus its thermal baseline)")
     labels = {"raw": "raw", "excess": "excess"}
@@ -706,14 +752,35 @@ def stage_pca_local(trajectory):
     save_local_pca(res, _out("local_pca.npz"),
                    eigenvectors_dtype=np.float32 if LOCAL_PCA_SAVE_EIGENVECTORS else None)
 
+
+# =============================================================
+# 7. Softness of the local PCA vs. holes and defects (scripts/run_local_pca.py)
+# =============================================================
+
+def stage_pca_local_softness(trajectory):
     # Softness of the local PCA vs. free-volume holes (FFT peaks) and structural defects.
     # Per-atom, per-frame softness: for every window the softness of its atoms from the frames 0..t (all modes,
     # as softness_trajectory), averaged over all windows that contain the atom (analysis/soft_modes/local_softness.py).
     # Then the same comparisons as the full-system softness (analysis/soft_modes/softness_holes_defects.py).
+    # The windows are those of the saved local PCA (stage pca_local); the local PCA itself is not computed again.
+    # The softness is NOT read from local_pca.npz (that file holds the modes of the whole trajectory only): it is one
+    # eigendecomposition per window and frame, which takes hours; it saves its running result to local_softness.npz.
     print("\n=== Local-PCA softness vs. holes (FFT) and defects (per frame) ===")
-    windows = res["windows"]
-    res = inv = None              # (n_windows, K, K) eigenvectors etc. are saved above and not needed again: free them
-    softness_local, n_windows_per_atom = local_softness_trajectory(u, masses, windows)
+    if not os.path.exists(_out("local_pca.npz")):
+        raise FileNotFoundError(f"{_out('local_pca.npz')} does not exist: run the stage pca_local first")
+    with np.load(_out("local_pca.npz")) as z:
+        windows = z["windows"]
+    print(f"  windows of {_out('local_pca.npz')}: {windows.shape[0]} x {windows.shape[1]} atoms")
+
+    box = np.array([a.cell.array.diagonal() for a in trajectory])
+    positions = unwrap_positions(np.array([a.positions for a in trajectory]), box)
+    u, mean_pos = compute_displacements(positions)
+    del positions
+    masses = trajectory[0].get_masses()
+
+    softness_local, n_windows_per_atom = local_softness_trajectory(u, masses, windows,
+                                                                   checkpoint=_out("local_softness.npz"))
+    del u
     print(f"  windows containing an atom: min {n_windows_per_atom.min()}, "
           f"median {np.median(n_windows_per_atom):.0f}, max {n_windows_per_atom.max()}")
 
@@ -746,6 +813,7 @@ STAGE_FUNCTIONS = {
     "d2min": stage_d2min,
     "pca_global": stage_pca_global,
     "pca_local": stage_pca_local,
+    "pca_local_softness": stage_pca_local_softness,
 }
 
 

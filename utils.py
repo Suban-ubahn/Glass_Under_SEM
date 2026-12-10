@@ -13,6 +13,7 @@ import atexit
 import os
 import sys
 import json
+import time
 
 import numpy as np
 from ase.neighborlist import neighbor_list
@@ -26,6 +27,33 @@ def animation_max_frames(fps=None):
     """Number of frames of the longest movie: config.ANIMATION_MAX_SECONDS at `fps` (default config.ANIMATION_FPS)."""
     from config import ANIMATION_FPS, ANIMATION_MAX_SECONDS   # local import: see the header of this module
     return max(1, int(round(ANIMATION_MAX_SECONDS * (ANIMATION_FPS if fps is None else fps))))
+
+
+def progress_reporter(label, total, every, first=30.0):
+    """
+    Progress lines for a loop of `total` steps: returns tick(done), to be called after every step with the number of
+    steps finished. Prints percentage, elapsed time and estimated time left after `first` seconds and then every
+    `every` seconds, and one line when the loop is complete.
+    """
+    start = time.time()
+    state = {"next": start + min(first, every)}
+
+    def hms(seconds):
+        h, rest = divmod(int(round(seconds)), 3600)
+        m, s = divmod(rest, 60)
+        return f"{h}:{m:02d}:{s:02d}"
+
+    def tick(done):
+        now = time.time()
+        if done >= total:
+            print(f"  {label}: finished {total} frames in {hms(now - start)}", flush=True)
+        elif now >= state["next"]:
+            elapsed = now - start
+            print(f"  {label}: {100 * done / total:5.1f} %  ({done} of {total} frames)  elapsed {hms(elapsed)}  "
+                  f"time left about {hms(elapsed / done * (total - done))}", flush=True)
+            state["next"] = now + every
+
+    return tick
 
 
 def unwrap_positions(positions, box):

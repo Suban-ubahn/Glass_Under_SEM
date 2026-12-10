@@ -1156,7 +1156,7 @@ def plot_d2min_by_soft_neighbours(n_soft_neighbours, soft_mask, values, null=Non
     print(f"Saved: {save_path}")
 
 def plot_mode_amplitude_grid(diag, ncols=4, bins=None, show_time_series=True,
-                             amplitude_unit="√amu·Å", save_path=None):
+                             amplitude_unit="√amu·Å", save_path=None, dpi=150):
     """
     P(a_n) and a_n(t), one panel per mode (or per quantity).
     `diag` = analysis.soft_modes.tls.mode_amplitude_diagnostics(...)
@@ -1244,7 +1244,7 @@ def plot_mode_amplitude_grid(diag, ncols=4, bins=None, show_time_series=True,
     fig.suptitle(diag.get("title", "P(a_n) of the softest modes") +
                  "\n(red = single Gaussian, green dashed = detector's 2-Gaussian fit)",
                  fontsize=11, y=1 - 0.05 / fig_h)
-    fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    fig.savefig(save_path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {save_path}")
 
@@ -2057,7 +2057,7 @@ def plot_local_participation(res, save_path=None):
     _save(fig, save_path, "local_pca_participation.png")
 
 
-def plot_global_participation(gp, save_path=None):
+def plot_global_participation(gp, save_path=None, dip=None, zoom=False):
     """
     Effective number of atoms n_part = PR * N of every mode of the FULL-SYSTEM PCA against mode index (0 = softest,
     largest variance): the full-system counterpart of the right panel of local_pca_participation.png.
@@ -2068,24 +2068,42 @@ def plot_global_participation(gp, save_path=None):
     autocorrelation per coordinate): what the same T frames give for modes that are noise. With T frames there are
     only T-1 modes, so the null is noise-eigenvector participation at each rank. Modes whose n_part lies clearly
     below the null are more localised than sampling noise; modes at it are not distinguishable from noise.
+    dip : local_pca_dips.global_participation_dip(...) or None; its modes are marked in purple.
+    zoom : draw only the interval dip["zoom"] around the dip, the vertical axis fitted to it.
     """
     npart = np.asarray(gp["n_participating"])
     N, T = gp["n_atoms"], gp["n_frames"]
-    n = np.arange(len(npart))
+    lo, hi = dip["zoom"] if zoom else (0, len(npart) - 1)
+    n = np.arange(lo, hi + 1)
     fig, ax = plt.subplots(figsize=(8.5, 5))
-    ax.plot(n, npart, color=_SERIES[0], lw=1.5, marker="o", ms=3, label=f"full system, {len(npart)} modes", zorder=2)
+    label = f"full system, modes {lo}-{hi} of {len(npart)}" if zoom else f"full system, {len(npart)} modes"
+    ax.plot(n, npart[n], color=_SERIES[0], lw=1.5, marker="o", ms=3, label=label, zorder=2)
+    shown = [npart[n]]
     if gp.get("null_median") is not None:
         q = int(round(100 * gp["quantile"]))
-        _null_band(ax, n, gp["null_median"], gp["null_high"], f"shifted-column null ({gp['n_null']} runs)", q=q)
-    ax.axhline(N, color="0.3", ls="--", lw=1, label=f"N = {N} (spread over all atoms)")
-    ax.axhline(1, color="0.3", ls=":", lw=1, label="1 (single atom)")
+        _null_band(ax, n, np.asarray(gp["null_median"])[n], np.asarray(gp["null_high"])[n],
+                   f"shifted-column null ({gp['n_null']} runs)", q=q)
+        shown += [np.asarray(gp["null_median"])[n], np.asarray(gp["null_high"])[n]]
+    y_lo, y_hi = min(v.min() for v in shown) / 1.15, max(v.max() for v in shown) * 1.15
+    if not zoom or y_lo <= N <= y_hi:
+        ax.axhline(N, color="0.3", ls="--", lw=1, label=f"N = {N} (spread over all atoms)")
+    if not zoom or y_lo <= 1 <= y_hi:
+        ax.axhline(1, color="0.3", ls=":", lw=1, label="1 (single atom)")
     ax.set_yscale("log")
+    if zoom:
+        ax.set_xlim(lo - 0.5, hi + 0.5)
+        ax.set_ylim(y_lo, y_hi)
+    if dip is not None:
+        _mark_dips(ax, {"dips": dip["dips"]})
     ax.set_xlabel("mode index n  (0 = softest)")
     ax.set_ylabel(r"$n_{part}$ = PR$\cdot N$  (effective number of atoms)")
-    ax.set_title(f"Participation of the full-system PCA modes ({N} atoms, {T} frames)", fontsize=10)
+    ax.set_title(f"Participation of the full-system PCA modes ({N} atoms, {T} frames)"
+                 + (f"\naround the deepest dip (mode {dip['minimum']})" if zoom else ""), fontsize=10)
+    if zoom:                                      # a narrow log range may hold no decade tick: label the minor ones too
+        ax.yaxis.set_minor_formatter(plt.matplotlib.ticker.LogFormatter(labelOnlyBase=False, minor_thresholds=(2, 0.5)))
     _legend_on_top(ax, ncol=2)
     _style(ax)
-    _save(fig, save_path, "participation_npart_3d.png")
+    _save(fig, save_path, "participation_npart_dip_zoom.png" if zoom else "participation_npart_3d.png")
 
 
 def plot_local_vs_global(res, save_path=None):

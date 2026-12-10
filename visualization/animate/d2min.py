@@ -22,7 +22,7 @@ from graph.defects import (
     build_defect_subgraph,
     get_connected_components,
 )
-from config import VOXEL_EDGE, DEFECT_K, ANIMATION_FPS
+from config import VOXEL_EDGE, DEFECT_K, ANIMATION_FPS, ANIMATION_SLOW_FPS
 from cutoffs import CUTOFF_DICT
 from analysis.d2min.compute import (
     compute_d2min,
@@ -303,7 +303,7 @@ def animate_d2min_3d(
     )
     ani.save(
         save_path,
-        fps=ANIMATION_FPS,
+        fps=ANIMATION_SLOW_FPS,
         dpi=150
     )
     print(f"Saved: {save_path}")

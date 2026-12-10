@@ -10,7 +10,7 @@ if __name__ == "__main__":
     from config import (
         TRAJECTORY_FILE, N_Z_SLICES, N_SOFT_MODES, SOFT_MODE_PR_MAX,
         TLS_DELTA_BIC_THRESHOLD, TLS_SEPARATION_THRESHOLD,
-        TLS_MIN_WEIGHT_FRACTION, TLS_MIN_SWITCHES,
+        TLS_MIN_WEIGHT_FRACTION, TLS_MIN_SWITCHES, TLS_MAX_PARTICIPATION_RATIO,
     )
     from analysis.soft_modes.modes import soft_mode_analysis_3d
  
@@ -39,5 +39,6 @@ if __name__ == "__main__":
         min_weight_fraction=TLS_MIN_WEIGHT_FRACTION,
         min_switches=TLS_MIN_SWITCHES,
     )
-    print(f"{tls_amplitude['is_tls_mode'].sum()} / {len(tls_amplitude['checked_modes'])} "
-          f"checked soft modes flagged as bimodal (TLS-like).")
+    print(f"{tls_amplitude['is_bimodal_mode'].sum()} / {len(tls_amplitude['checked_modes'])} checked soft modes are bimodal; "
+          f"{tls_amplitude['is_tls_mode'].sum()} of them have a participation ratio below {TLS_MAX_PARTICIPATION_RATIO} "
+          f"(TLS-like): {tls_amplitude['is_tls'].sum()} atoms flagged.")

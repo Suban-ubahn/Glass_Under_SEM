@@ -1073,8 +1073,10 @@ def detect_participation_dips(curve, prominence=0.3, rel_height=0.5, search=None
     how far the dip lies below its immediate surroundings (the prominence is the larger-scale measure; depth <=
     prominence is not guaranteed).
 
-    Limits: the first and the last mode of the searched range cannot be a minimum (a minimum needs a neighbour on
-    both sides): a curve that falls towards the last mode has no dip there. A curve that is noisy at the level of
+    Mode 0 has no mode before it: it is a minimum if the curve rises from it by at least `prominence` (with the drift
+    of the cell removed, mode 0 is the softest vibration of a window, and it can be the most localised one).
+    Limits: the last mode cannot be a minimum (a minimum needs a neighbour after it): a curve that falls towards the
+    last mode has no dip there. A curve that is noisy at the level of
     `prominence` gives spurious dips; the threshold is a user choice, not a significance test. `search` = (first,
     last) restricts the modes that may be minima to that range (inclusive, zero-based; the rest of the curve is
     still used for the prominence).
@@ -1092,10 +1094,15 @@ def detect_participation_dips(curve, prominence=0.3, rel_height=0.5, search=None
     lo, hi = (0, K - 1) if search is None else (max(int(search[0]), 0), min(int(search[1]), K - 1))
     if K < 3 or not np.isfinite(y).all():
         return _no_dips(y, lo, hi, prominence, rel_height)
-    peaks, props = find_peaks(-y, prominence=prominence, plateau_size=1)
-    keep = (props["left_edges"] >= lo) & (props["left_edges"] <= hi) if len(peaks) else np.zeros(0, bool)
-    peaks = props["left_edges"][keep]
-    prom, lb, rb = props["prominences"][keep], props["left_bases"][keep], props["right_bases"][keep]
+    # a value above the whole curve in front of mode 0, so that mode 0 can be a minimum; indices are shifted back
+    walled = np.concatenate([[y.max() + abs(prominence or 0.0) + 1.0], y])
+    peaks, props = find_peaks(-walled, prominence=prominence, plateau_size=1)
+    left = props["left_edges"] - 1 if len(peaks) else np.zeros(0, int)
+    keep = (left >= lo) & (left <= hi)
+    peaks = left[keep]
+    prom = props["prominences"][keep] if len(left) else np.zeros(0)
+    lb = np.maximum(props["left_bases"][keep] - 1, 0) if len(left) else np.zeros(0, int)
+    rb = props["right_bases"][keep] - 1 if len(left) else np.zeros(0, int)
     if len(peaks) == 0:
         return _no_dips(y, lo, hi, prominence, rel_height)
     order = np.argsort(peaks)

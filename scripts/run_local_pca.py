@@ -33,6 +33,7 @@ from analysis.soft_modes.local_pca import (
 )
 from analysis.soft_modes.local_pca_dips import (
     investigate_dip_modes, write_dip_csv, dip_investigation_arrays, print_dip_investigation,
+    dip_atom_diagnostics, largest_soft_dip, low_window_page,
 )
 from analysis.soft_modes.pca_reliability import _flat, _effective_frames
 from analysis.soft_modes.local_softness import local_softness_trajectory
@@ -41,6 +42,9 @@ from analysis.soft_modes.softness_holes_defects import (
     softness_by_hole_proximity, softness_by_defect,
 )
 from config import (
+    TLS_DELTA_BIC_THRESHOLD, TLS_MIN_SWITCHES, TLS_MIN_WEIGHT_FRACTION, TLS_SEPARATION_THRESHOLD,
+    LOCAL_PCA_DIP_ATOM_N_MODES, LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE, LOCAL_PCA_LOW_WINDOWS_COLS,
+    LOCAL_PCA_LOW_WINDOWS_DPI, LOCAL_PCA_LOW_WINDOWS_QUANTILE, LOCAL_PCA_LOW_WINDOWS_ROWS, LOCAL_PCA_SOFT_DIP_MAX_MODE,
     TRAJECTORY_FILE,
     LOCAL_PCA_WINDOW_MODE, LOCAL_PCA_WINDOW_SIZE, LOCAL_PCA_STEP, LOCAL_PCA_N_GLOBAL_MODES,
     LOCAL_PCA_SUBSPACE_DIMS_FRACTION, LOCAL_PCA_SUBSPACE_DIMS_MAX,
@@ -136,6 +140,24 @@ if __name__ == "__main__":
         plot_mode_amplitude_grid(inv["amplitude_diag"], ncols=len(inv["classes"]),
                                  save_path=os.path.join(OUTPUT_DIR, "local_pca_dip_amplitudes.png"))
         plot_dip_eigenvectors(inv, save_path=os.path.join(OUTPUT_DIR, "local_pca_dip_eigenvectors.png"))
+
+        # softest / strongest modes of the participating atoms of the first and the deepest dip
+        os.makedirs(os.path.join(OUTPUT_DIR, "local_pca_dip_atoms"), exist_ok=True)
+        for name, diag in dip_atom_diagnostics(res, u, masses, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
+                                               n_modes=LOCAL_PCA_DIP_ATOM_N_MODES):
+            plot_mode_amplitude_grid(diag, save_path=os.path.join(OUTPUT_DIR, "local_pca_dip_atoms", f"{name}.png"))
+
+        # the largest dip at the soft end: its mode in the other windows of low participation, most two-peaked first
+        soft_mode = largest_soft_dip(res["dips"], LOCAL_PCA_SOFT_DIP_MAX_MODE)
+        if soft_mode is None:
+            print(f"  no dip below local mode {LOCAL_PCA_SOFT_DIP_MAX_MODE}: no low-participation window page")
+        else:
+            diag = low_window_page(res, u, masses, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
+                                   n_panels=LOCAL_PCA_LOW_WINDOWS_COLS * LOCAL_PCA_LOW_WINDOWS_ROWS,
+                                   delta_bic_threshold=TLS_DELTA_BIC_THRESHOLD, separation_threshold=TLS_SEPARATION_THRESHOLD,
+                                   min_weight_fraction=TLS_MIN_WEIGHT_FRACTION, min_switches=TLS_MIN_SWITCHES)
+            plot_mode_amplitude_grid(diag, ncols=LOCAL_PCA_LOW_WINDOWS_COLS, dpi=LOCAL_PCA_LOW_WINDOWS_DPI,
+                                     save_path=os.path.join(OUTPUT_DIR, "local_pca_dip_low_windows.png"))
 
     plot_local_pca_spectra(res, save_path=os.path.join(OUTPUT_DIR, "local_pca_spectra.png"))
     plot_local_participation(res, save_path=os.path.join(OUTPUT_DIR, "local_pca_participation.png"))

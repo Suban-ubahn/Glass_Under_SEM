@@ -13,8 +13,8 @@
 #                scripts/simulate_4dstem.py); needs outputs/simulate_4dstem_<tag>/4d_stem.zarr, and is skipped
 #                (with a message) while that simulation does not exist
 #   d2min        D2min histogram and map (scripts/run_d2min.py), D2min vs. defects and vs. distance to
-#                holes with their overlay animations (scripts/run_d2min_*_comparison.py), 2D / 3D D2min
-#                animations (scripts/build_d2min_animations.py)
+#                holes (scripts/run_d2min_*_comparison.py), 3D D2min animation
+#                (scripts/build_d2min_animations.py)
 #   pca_global   full-system PCA = soft modes, TLS, comparison with D2min, per-element statistics, soft atoms
 #                as sources of D2min, softness vs. holes and defects (scripts/run_soft_mode_tls_pipeline.py).
 #                No distribution animations; the animation of the two 3D maps (D2min and softness) is kept.
@@ -30,7 +30,8 @@
 #
 # Not included: PCA convergence and reliability, 4D-STEM simulation, pypty.
 #
-# Outputs: outputs/run_full_pipeline_<tag>/ (utils.get_output_dir()), file names as in the single scripts;
+# Outputs: outputs/run_full_pipeline_<tag>/<stage>/ (utils.get_output_dir()), one sub-directory per stage, file names
+# as in the single scripts;
 # the four softness-vs-holes/defects plots of the local PCA carry the prefix local_pca_ (the global ones
 # have the same names in the single scripts). All settings are in config.py (PIPELINE_*, and the ones the
 # single stages use: LOCAL_PCA_*, SOFTNESS_*, TLS_*, ...).
@@ -41,11 +42,12 @@
 #   python scripts/run_full_pipeline.py --skip holes defects
 #   python scripts/run_full_pipeline.py --resume          leave out the stages a former run has finished
 # A stage that fails does not stop the others; the exit status is 1 if any did. Every finished stage leaves the
-# marker file .done_<stage> in the output folder (--resume reads them; delete a marker to run that stage again;
+# marker file .done_<stage> in the output folder, next to the stage folders (--resume reads them; delete a marker to run that stage again;
 # a stage that is run again without --resume loses its marker first, so a failed rerun never counts as done).
 # =============================================================
 
 import argparse
+import contextlib
 import os
 import time
 import traceback
@@ -94,7 +96,8 @@ from analysis.soft_modes.local_pca import (
     local_pca_analysis, order_locality, print_local_pca, save_local_pca, window_spatial_extent,
 )
 from analysis.soft_modes.local_pca_dips import (
-    dip_investigation_arrays, investigate_dip_modes, print_dip_investigation, write_dip_csv,
+    dip_atom_diagnostics, dip_investigation_arrays, global_participation_dip, investigate_dip_modes,
+    largest_soft_dip, low_window_page, print_dip_investigation, write_dip_csv,
 )
 from analysis.soft_modes.local_softness import local_softness_trajectory
 from analysis.soft_modes.modes import (
@@ -118,12 +121,16 @@ from config import (
     LOCAL_PCA_SAVE_EIGENVECTORS, LOCAL_PCA_STEP, LOCAL_PCA_SUBSPACE_DIMS_FRACTION,
     LOCAL_PCA_SUBSPACE_DIMS_MAX, LOCAL_PCA_TRACK_MAX_RANK, LOCAL_PCA_TRACK_THRESHOLD,
     LOCAL_PCA_WINDOW_MODE, LOCAL_PCA_WINDOW_SIZE,
+    LOCAL_PCA_DIP_ATOM_N_MODES, LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE, LOCAL_PCA_LOW_WINDOWS_COLS,
+    LOCAL_PCA_LOW_WINDOWS_DPI, LOCAL_PCA_LOW_WINDOWS_QUANTILE, LOCAL_PCA_LOW_WINDOWS_ROWS, LOCAL_PCA_SOFT_DIP_MAX_MODE,
+    PCA_PARTICIPATION_DIP_MAX_MODES, PCA_PARTICIPATION_DIP_PROMINENCE, PCA_PARTICIPATION_DIP_REL_HEIGHT,
+    PCA_PARTICIPATION_DIP_SEARCH, PCA_PARTICIPATION_DIP_ZOOM_FRACTION, PCA_PARTICIPATION_DIP_ZOOM_MIN_MODES,
     MAX_SOFT_NB, N_SOFT_MODES, N_Z_SLICES, PCA_PARTICIPATION_N_NULL,
     PIPELINE_ABTEM_DETECTOR, PIPELINE_AMPLITUDE_N_MODES, PIPELINE_D2MIN_HOLE_N_BINS,
     PIPELINE_D2MIN_HOLE_SMOOTH, PIPELINE_DEFECT_STATS_FRAMES, PIPELINE_LOCAL_COMPACT_RATIO,
     PIPELINE_LOCAL_N_RANDOM_GROUPS, PIPELINE_PERSISTENCE_QUANTILE, PIPELINE_TLS_CANDIDATE_FRACTION,
     PIPELINE_TLS_CANDIDATE_MIN, PIPELINE_TLS_CANDIDATE_N_MODES,
-    SOFT_MODE_PR_MAX, SOFTNESS_DISTRIBUTION_BINS, TLS_DELTA_BIC_THRESHOLD, TLS_MIN_SWITCHES,
+    SOFT_MODE_PR_MAX, SOFTNESS_DISTRIBUTION_BINS, TLS_DELTA_BIC_THRESHOLD, TLS_MAX_PARTICIPATION_RATIO, TLS_MIN_SWITCHES,
     TLS_MIN_WEIGHT_FRACTION, TLS_SEPARATION_THRESHOLD, TRAJECTORY_FILE, VOXEL_EDGE,
     output_folder,
 )
@@ -137,9 +144,7 @@ from graph.defects import (
 from holes.fft import analyze_frame
 from utils import compute_displacements, get_output_dir, unwrap_positions
 from visualization.animate import (
-    animate_d2min_2d, animate_d2min_3d, animate_d2min_defects_overlay_3d,
-    animate_d2min_holes_overlay_3d, animate_d2min_softness_side_by_side, animate_defects,
-    animate_holes_fft,
+    animate_d2min_3d, animate_d2min_softness_side_by_side, animate_defects, animate_holes_fft,
 )
 from visualization.plot import (
     plot_cross_correlation, plot_d2min_by_soft_neighbours, plot_d2min_defect_comparison,
@@ -158,8 +163,47 @@ OUTPUT_DIR = get_output_dir()      # outputs/run_full_pipeline_<tag>/
 STAGES = ("holes", "defects", "projection", "abtem", "d2min", "pca_global", "pca_local", "pca_local_softness")
 
 
-def _out(name):
-    return os.path.join(OUTPUT_DIR, name)
+_current_stage = [None]            # the stage that is running: its outputs go into OUTPUT_DIR/<stage>/
+
+
+def _stage_dir(stage=None):
+    """Sub-directory of a stage (default: the running one)."""
+    stage = stage or _current_stage[0]
+    return OUTPUT_DIR if stage is None else os.path.join(OUTPUT_DIR, stage)
+
+
+def _out(name, stage=None):
+    """Path of an output file of a stage (default: the running one; another stage's name to read its files)."""
+    return os.path.join(_stage_dir(stage), name)
+
+
+@contextlib.contextmanager
+def _stage_outputs(stage):
+    """
+    Everything the stage writes goes into OUTPUT_DIR/<stage>/: the paths made with _out(), and the files that the
+    library functions write to their default place -- every project module keeps that place in its OUTPUT_DIR
+    (= the folder of this script, utils.get_output_dir()), which is set to the stage folder for the time of the stage.
+    A stage folder that stays empty is removed.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+    directory = os.path.join(OUTPUT_DIR, stage)
+    os.makedirs(directory, exist_ok=True)
+    redirected = [m for m in list(sys.modules.values())
+                  if m is not sys.modules[__name__] and (getattr(m, "__file__", None) or "").startswith(root)
+                  and vars(m).get("OUTPUT_DIR") == OUTPUT_DIR]
+    for m in redirected:
+        m.OUTPUT_DIR = directory
+    _current_stage[0] = stage
+    try:
+        yield directory
+    finally:
+        _current_stage[0] = None
+        for m in redirected:
+            m.OUTPUT_DIR = OUTPUT_DIR
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
 
 
 def _marker(stage):
@@ -257,10 +301,10 @@ def stage_projection(trajectory):
 
 def stage_abtem(trajectory):
     # both saved maps against the abTEM virtual bright-field image (the comparison at the end of scripts/simulate_4dstem.py)
-    holes_path    = _out("cumulative_hole_map.npy")
-    clusters_path = _out("cumulative_cluster_map.npy")
+    holes_path    = _out("cumulative_hole_map.npy", "projection")
+    clusters_path = _out("cumulative_cluster_map.npy", "projection")
     if not (os.path.exists(holes_path) and os.path.exists(clusters_path)):
-        raise FileNotFoundError(f"no projection maps in {OUTPUT_DIR}/ -- run the stage projection first")
+        raise FileNotFoundError(f"no projection maps in {_stage_dir('projection')}/ -- run the stage projection first")
 
     zarr_path = os.path.join("outputs", output_folder("simulate_4dstem"), "4d_stem.zarr")
     if not os.path.exists(zarr_path):
@@ -311,11 +355,8 @@ def stage_d2min(trajectory):
     stats = compute_d2min_hole_distance_stats(trajectory, n_bins=PIPELINE_D2MIN_HOLE_N_BINS)
     plot_d2min_hole_distance(stats, smooth=PIPELINE_D2MIN_HOLE_SMOOTH)
 
-    # animations (scripts/build_d2min_animations.py and the overlays of the two comparisons)
-    animate_d2min_2d(trajectory)
+    # animation (scripts/build_d2min_animations.py)
     animate_d2min_3d(trajectory)
-    animate_d2min_defects_overlay_3d(trajectory)
-    animate_d2min_holes_overlay_3d(trajectory)
 
 
 # =============================================================
@@ -348,11 +389,29 @@ def stage_pca_global(trajectory):
     del _pos_full
     gp = participation_spectrum(_u_full, trajectory[0].get_masses(), n_null=PCA_PARTICIPATION_N_NULL)
     del _u_full
-    plot_global_participation(gp, save_path=_out("participation_npart_3d.png"))
+    # deepest dip of that curve: marked in it, its mode amplitudes, and the curve zoomed in around it
+    dip = global_participation_dip(
+        gp["n_participating"], PCA_PARTICIPATION_DIP_PROMINENCE, PCA_PARTICIPATION_DIP_REL_HEIGHT,
+        search=PCA_PARTICIPATION_DIP_SEARCH, max_modes=PCA_PARTICIPATION_DIP_MAX_MODES,
+        zoom_fraction=PCA_PARTICIPATION_DIP_ZOOM_FRACTION, zoom_min_modes=PCA_PARTICIPATION_DIP_ZOOM_MIN_MODES)
+    plot_global_participation(gp, dip=dip, save_path=_out("participation_npart_3d.png"))
+    if dip is None:
+        print("  no dip in the full-system participation curve (PCA_PARTICIPATION_DIP_PROMINENCE)")
+    else:
+        print(f"  deepest dip of the full-system participation curve: mode {dip['minimum']} "
+              f"(n_part = {gp['n_participating'][dip['minimum']]:.1f}), modes {dip['first']}-{dip['last']}")
+        dip_diag = mode_amplitude_diagnostics(
+            {"amplitudes": gp["amplitudes"], "eigenvalues": gp["eigenvalues"],
+             "participation": gp["n_participating"] / gp["n_atoms"]}, mode_idx=dip["modes"])
+        dip_diag["title"] = f"P(a_n) of the modes at the deepest dip of the participation curve (mode {dip['minimum']})"
+        plot_mode_amplitude_grid(dip_diag, ncols=min(4, len(dip["modes"])),
+                                 save_path=_out("participation_npart_dip_amplitudes.png"))
+        plot_global_participation(gp, dip=dip, zoom=True, save_path=_out("participation_npart_dip_zoom.png"))
+    del gp["amplitudes"]
     # with which atoms is each mode populated? one figure per element
     plot_mode_atom_distribution_by_element(
         modes_3d["eigenvectors"], elements, soft_mode_mask=modes_3d["soft_mode_mask"],
-        save_dir=OUTPUT_DIR,
+        save_dir=_stage_dir(),
     )
     plot_softness_map(trajectory[0], modes_3d["softness"],
                       save_path=_out("softness_map_3d_flat.png"),
@@ -390,13 +449,14 @@ def stage_pca_global(trajectory):
     print(f"  {tls_A_3d['is_tls'].sum()} / {len(tls_A_3d['atom_indices'])} "
           f"candidate atoms flagged as TLS (direct method).")
 
-    # one P(a_n) / a_n(t) grid per structure-based TLS candidate (none -> nothing is drawn)
+    # one P(a_n) / a_n(t) grid per structure-based TLS candidate (none -> nothing is drawn), in tls_candidates/
+    os.makedirs(_out("tls_candidates"), exist_ok=True)
     for atom in np.where(tls_A_3d["is_tls"])[0]:
         for sel, tag in [("softest", "softest_modes"), ("largest_swing", "strongest_modes")]:
             cand_diag = candidate_diagnostics(tls_A_3d, modes_3d, atom, n_modes=PIPELINE_TLS_CANDIDATE_N_MODES,
                                               mode_selection=sel)
             plot_mode_amplitude_grid(
-                cand_diag, save_path=_out(f"tls_candidate_atom_{atom}_{tag}.png"))
+                cand_diag, save_path=_out(os.path.join("tls_candidates", f"tls_candidate_atom_{atom}_{tag}.png")))
 
     # --- 3b. TLS detection: Method B (mode-amplitude bimodality), 3D ---
     print("\n=== TLS detection: Method B (mode-amplitude bimodality), 3D ===")
@@ -407,8 +467,9 @@ def stage_pca_global(trajectory):
         min_weight_fraction=TLS_MIN_WEIGHT_FRACTION,
         min_switches=TLS_MIN_SWITCHES,
     )
-    print(f"  {tls_B_3d['is_tls_mode'].sum()} / {len(tls_B_3d['checked_modes'])} "
-          f"checked soft modes flagged as bimodal (TLS-like).")
+    print(f"  {tls_B_3d['is_bimodal_mode'].sum()} / {len(tls_B_3d['checked_modes'])} checked soft modes are bimodal; "
+          f"{tls_B_3d['is_tls_mode'].sum()} of them have a participation ratio below {TLS_MAX_PARTICIPATION_RATIO} "
+          f"(TLS-like): {tls_B_3d['is_tls'].sum()} atoms flagged.")
 
     amp_diag = mode_amplitude_diagnostics(modes_3d, n_modes=PIPELINE_AMPLITUDE_N_MODES)
     plot_mode_amplitude_grid(amp_diag, save_path=_out("mode_amplitude_distributions_3d.png"))
@@ -495,6 +556,7 @@ def stage_pca_global(trajectory):
     )
     softness_series, softness_pr_series, _ = softness_trajectory(
         trajectory, t0=0, frame_step=1, pr_max=SOFT_MODE_PR_MAX,
+        checkpoint=_out("softness_trajectory.npz"),
     )
 
     # "mean"/"median" are across atoms of that element of each atom's single whole-trajectory softness score;
@@ -744,6 +806,24 @@ def stage_pca_local(trajectory):
                                  save_path=_out("local_pca_dip_amplitudes.png"))
         plot_dip_eigenvectors(inv, save_path=_out("local_pca_dip_eigenvectors.png"))
 
+        # softest / strongest modes of the participating atoms of the first and the deepest dip
+        os.makedirs(_out("local_pca_dip_atoms"), exist_ok=True)
+        for name, diag in dip_atom_diagnostics(res, u, masses, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
+                                               n_modes=LOCAL_PCA_DIP_ATOM_N_MODES):
+            plot_mode_amplitude_grid(diag, save_path=_out(os.path.join("local_pca_dip_atoms", f"{name}.png")))
+
+        # the largest dip at the soft end: its mode in the other windows of low participation, most two-peaked first
+        soft_mode = largest_soft_dip(res["dips"], LOCAL_PCA_SOFT_DIP_MAX_MODE)
+        if soft_mode is None:
+            print(f"  no dip below local mode {LOCAL_PCA_SOFT_DIP_MAX_MODE}: no low-participation window page")
+        else:
+            diag = low_window_page(res, u, masses, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
+                                   n_panels=LOCAL_PCA_LOW_WINDOWS_COLS * LOCAL_PCA_LOW_WINDOWS_ROWS,
+                                   delta_bic_threshold=TLS_DELTA_BIC_THRESHOLD, separation_threshold=TLS_SEPARATION_THRESHOLD,
+                                   min_weight_fraction=TLS_MIN_WEIGHT_FRACTION, min_switches=TLS_MIN_SWITCHES)
+            plot_mode_amplitude_grid(diag, ncols=LOCAL_PCA_LOW_WINDOWS_COLS, dpi=LOCAL_PCA_LOW_WINDOWS_DPI,
+                                     save_path=_out("local_pca_dip_low_windows.png"))
+
     plot_local_pca_spectra(res, save_path=_out("local_pca_spectra.png"))
     plot_local_participation(res, save_path=_out("local_pca_participation.png"))
     plot_local_vs_global(res, save_path=_out("local_pca_vs_global.png"))
@@ -762,15 +842,16 @@ def stage_pca_local_softness(trajectory):
     # Per-atom, per-frame softness: for every window the softness of its atoms from the frames 0..t (all modes,
     # as softness_trajectory), averaged over all windows that contain the atom (analysis/soft_modes/local_softness.py).
     # Then the same comparisons as the full-system softness (analysis/soft_modes/softness_holes_defects.py).
-    # The windows are those of the saved local PCA (stage pca_local); the local PCA itself is not computed again.
+    # The windows are those of the saved local PCA (pca_local/local_pca.npz); the local PCA itself is not computed again.
     # The softness is NOT read from local_pca.npz (that file holds the modes of the whole trajectory only): it is one
     # eigendecomposition per window and frame, which takes hours; it saves its running result to local_softness.npz.
     print("\n=== Local-PCA softness vs. holes (FFT) and defects (per frame) ===")
-    if not os.path.exists(_out("local_pca.npz")):
-        raise FileNotFoundError(f"{_out('local_pca.npz')} does not exist: run the stage pca_local first")
-    with np.load(_out("local_pca.npz")) as z:
+    local_pca_file = _out("local_pca.npz", "pca_local")
+    if not os.path.exists(local_pca_file):
+        raise FileNotFoundError(f"{local_pca_file} does not exist: run the stage pca_local first")
+    with np.load(local_pca_file) as z:
         windows = z["windows"]
-    print(f"  windows of {_out('local_pca.npz')}: {windows.shape[0]} x {windows.shape[1]} atoms")
+    print(f"  windows of {local_pca_file}: {windows.shape[0]} x {windows.shape[1]} atoms")
 
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     positions = unwrap_positions(np.array([a.positions for a in trajectory]), box)
@@ -844,7 +925,7 @@ if __name__ == "__main__":
     trajectory = load_trajectory(TRAJECTORY_FILE)
     print(f"Loaded {len(trajectory)} frames, {len(trajectory[0])} atoms "
           f"({dict(zip(*np.unique(get_element_symbols(trajectory[0]), return_counts=True)))}).")
-    print(f"Stages: {', '.join(stages)}   (outputs in {OUTPUT_DIR}/)")
+    print(f"Stages: {', '.join(stages)}   (outputs in {OUTPUT_DIR}/<stage>/)")
 
     results = {}
     for stage in stages:
@@ -853,7 +934,8 @@ if __name__ == "__main__":
         if os.path.exists(_marker(stage)):
             os.remove(_marker(stage))
         try:
-            outcome = STAGE_FUNCTIONS[stage](trajectory)
+            with _stage_outputs(stage):
+                outcome = STAGE_FUNCTIONS[stage](trajectory)
             if outcome == "skipped":
                 results[stage] = ("skipped", time.time() - t0)
             else:

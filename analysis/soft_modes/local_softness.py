@@ -50,7 +50,7 @@ from threadpoolctl import threadpool_info, threadpool_limits
 
 from analysis.soft_modes.local_pca import window_columns
 from analysis.soft_modes.pca_reliability import _flat
-from config import LOCAL_SOFTNESS_WORKERS
+from config import LOCAL_SOFTNESS_WORKERS, PROGRESS_REPORT_EVERY_S
 
 
 def _available_cores():
@@ -144,7 +144,7 @@ def _load_checkpoint(path, shape, signature):
 
 
 def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNESS_WORKERS,
-                              checkpoint=None, report_every=300.0, checkpoint_every=600.0):
+                              checkpoint=None, report_every=PROGRESS_REPORT_EVERY_S, checkpoint_every=600.0):
     """
     Per-atom, per-frame softness of the local PCA, averaged over all windows that contain the atom
     (see the file header for the definition).

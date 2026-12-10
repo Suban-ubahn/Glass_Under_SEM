@@ -344,7 +344,12 @@ def test_dip_detection_isolated_flat_adjacent_and_none():
     assert len(_dips([9, 5, 6, 5.2, 9], prominence=1.0)["minimum"]) == 1  # threshold removes the shallow one
     for y in ([9, 8, 7, 6, 5, 4], [3, 3, 3, 3], [9, 9, 5, 9, 9]):         # monotone, flat, below threshold
         assert len(_dips(y, prominence=5.0 if y[0] == 9 and 5 in y else 0.5)["minimum"]) == 0
-    assert len(_dips([5, 9, 9, 9, 5])["minimum"]) == 0                    # ends cannot be a dip
+    d = _dips([5, 9, 9, 9, 5])                                            # mode 0 can be a dip, the last mode cannot
+    assert list(d["minimum"]) == [0] and list(d["modes"]) == [0] and np.isclose(d["prominence"][0], 4)
+    assert np.isclose(d["depth"][0], 4) and d["left_base"][0] == 0
+    d = _dips([8.8, 12.6, 15, 16, 17])                                    # rises from mode 0: its prominence is that rise
+    assert list(d["minimum"]) == [0] and np.isclose(d["prominence"][0], 8.2)
+    assert len(_dips([9, 5, 6, 5.2, 9], search=(0, 0))["minimum"]) == 0   # mode 0 is no dip when the curve falls from it
 
 
 def test_dip_detection_has_no_hard_coded_index_and_obeys_scale_search_and_noise():

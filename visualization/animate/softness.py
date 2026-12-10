@@ -13,7 +13,7 @@ import matplotlib.cm as cm
 import matplotlib.colors as mcolors
 from matplotlib.animation import FuncAnimation
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
-from config import N_SOFT_MODES, SOFT_MODE_PR_MAX, ANIMATION_FPS
+from config import N_SOFT_MODES, SOFT_MODE_PR_MAX, ANIMATION_FPS, ANIMATION_SLOW_FPS
 from cutoffs import CUTOFF_DICT
 from analysis.d2min.compute import d2min_trajectory
 from analysis.soft_modes.modes import softness_trajectory
@@ -188,7 +188,7 @@ def animate_d2min_softness_side_by_side(
     trajectory, cutoff=CUTOFF_DICT, t0=0, frame_step=1, mass_weight=True,
     n_soft_modes=None, pr_max=None, elements=None,
     d2min_series=None, softness_series=None, bins=40, save_path=None,
-    elev=20, azim=45, show_distributions=True, fps=ANIMATION_FPS,
+    elev=20, azim=45, show_distributions=True, fps=None,
 ):
     """
     Side-by-side animation. Left: D^2_min, right: softness (both relative
@@ -200,11 +200,16 @@ def animate_d2min_softness_side_by_side(
 
     Pass precomputed d2min_series / softness_series (T, N) to avoid
     recomputing them.
-    Only the first config.ANIMATION_MAX_SECONDS seconds of movie are made (the
-    colour scales and distribution averages are those of the whole series).
+    At most config.ANIMATION_FPS * ANIMATION_MAX_SECONDS frames are shown, at
+    `fps` (None: ANIMATION_SLOW_FPS for the maps-only movie, ANIMATION_FPS with
+    distributions). The D2min colour scale and the distribution averages are
+    those of the whole series; the softness colour scale of the maps-only movie
+    is that of the frames shown.
     """
     from analysis.soft_modes.element_stats import pool_series_by_element
     from analysis.soft_modes.modes import softness_trajectory
+    if fps is None:
+        fps = ANIMATION_FPS if show_distributions else ANIMATION_SLOW_FPS
     if save_path is None:
         save_path = os.path.join(
             OUTPUT_DIR, "d2min_softness_side_by_side_3d.mp4" if show_distributions
@@ -251,11 +256,16 @@ def animate_d2min_softness_side_by_side(
     ax_3d = [sub_bottom.add_subplot(1, 2, 1, projection="3d"),
              sub_bottom.add_subplot(1, 2, 2, projection="3d")]
 
+    n_shown = min(len(frame_indices), animation_max_frames())
     info = []
-    for (label, series, cmap), a3 in zip(fields, ax_3d):
+    for k, ((label, series, cmap), a3) in enumerate(zip(fields, ax_3d)):
         pooled, combined = pool_series_by_element(series, elements)
         xmin, xmax = _distribution_limits(series, combined)
-        norm = mcolors.Normalize(vmin=0, vmax=np.nanpercentile(series[-1], 99))
+        # Softness at frame t comes from the window 0..t: the window of the whole series (the last row) is an average
+        # that the short windows of the shown frames lie above, so its range saturates them. Maps-only movie: the
+        # scale of what is shown.
+        scale_of = series[:n_shown] if k == 1 and not show_distributions else series[-1]
+        norm = mcolors.Normalize(vmin=0, vmax=np.nanpercentile(np.asarray(scale_of, dtype=float), 99))
         sm = cm.ScalarMappable(cmap=cmap, norm=norm)
         sm.set_array([])
         cb = sub_bottom.colorbar(sm, ax=a3, shrink=0.7, pad=0.1)
@@ -284,8 +294,7 @@ def animate_d2min_softness_side_by_side(
             a3.view_init(elev=elev, azim=azim)
         return []
 
-    anim = FuncAnimation(fig, update, frames=min(len(frame_indices), animation_max_frames(fps)),
-                         interval=100, blit=False)
+    anim = FuncAnimation(fig, update, frames=n_shown, interval=100, blit=False)
     anim.save(save_path, writer="ffmpeg", fps=fps, dpi=150)
     plt.close(fig)
     print(f"Saved: {save_path}")

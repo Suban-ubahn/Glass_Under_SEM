@@ -29,6 +29,7 @@ from analysis.soft_modes.tls import (
     bimodality_test_batch, mode_amplitude_diagnostics, candidate_diagnostics,
 )
 from analysis.soft_modes.comparison import run_full_comparison
+from analysis.soft_modes.local_pca_dips import global_participation_dip
 from analysis.soft_modes.source import soft_source_analysis
 from analysis.soft_modes.softness_holes_defects import (
     hole_proximity_groups, defect_groups_per_frame,
@@ -47,9 +48,12 @@ from config import (
     TLS_SEPARATION_THRESHOLD,
     TLS_MIN_WEIGHT_FRACTION,
     TLS_MIN_SWITCHES,
+    TLS_MAX_PARTICIPATION_RATIO,
     D2MIN_QUANTILE_THRESHOLD,
     D2MIN_TOP_FRACTION,
     MAX_SOFT_NB,
+    PCA_PARTICIPATION_DIP_MAX_MODES, PCA_PARTICIPATION_DIP_PROMINENCE, PCA_PARTICIPATION_DIP_REL_HEIGHT,
+    PCA_PARTICIPATION_DIP_SEARCH, PCA_PARTICIPATION_DIP_ZOOM_FRACTION, PCA_PARTICIPATION_DIP_ZOOM_MIN_MODES,
 )
 from cutoffs import CUTOFF_DICT
 from data_io.trajectory import load_trajectory
@@ -99,7 +103,25 @@ if __name__ == "__main__":
                                  np.array([a.cell.array.diagonal() for a in trajectory]))
     _u_full, _ = compute_displacements(_pos_full)
     gp = participation_spectrum(_u_full, trajectory[0].get_masses(), n_null=PCA_PARTICIPATION_N_NULL)
-    plot_global_participation(gp, save_path=os.path.join(OUTPUT_DIR, "participation_npart_3d.png"))
+    # deepest dip of that curve: marked in it, its mode amplitudes, and the curve zoomed in around it
+    dip = global_participation_dip(
+        gp["n_participating"], PCA_PARTICIPATION_DIP_PROMINENCE, PCA_PARTICIPATION_DIP_REL_HEIGHT,
+        search=PCA_PARTICIPATION_DIP_SEARCH, max_modes=PCA_PARTICIPATION_DIP_MAX_MODES,
+        zoom_fraction=PCA_PARTICIPATION_DIP_ZOOM_FRACTION, zoom_min_modes=PCA_PARTICIPATION_DIP_ZOOM_MIN_MODES)
+    plot_global_participation(gp, dip=dip, save_path=os.path.join(OUTPUT_DIR, "participation_npart_3d.png"))
+    if dip is None:
+        print("  no dip in the full-system participation curve (PCA_PARTICIPATION_DIP_PROMINENCE)")
+    else:
+        print(f"  deepest dip of the full-system participation curve: mode {dip['minimum']} "
+              f"(n_part = {gp['n_participating'][dip['minimum']]:.1f}), modes {dip['first']}-{dip['last']}")
+        dip_diag = mode_amplitude_diagnostics(
+            {"amplitudes": gp["amplitudes"], "eigenvalues": gp["eigenvalues"],
+             "participation": gp["n_participating"] / gp["n_atoms"]}, mode_idx=dip["modes"])
+        dip_diag["title"] = f"P(a_n) of the modes at the deepest dip of the participation curve (mode {dip['minimum']})"
+        plot_mode_amplitude_grid(dip_diag, ncols=min(4, len(dip["modes"])),
+                                 save_path=os.path.join(OUTPUT_DIR, "participation_npart_dip_amplitudes.png"))
+        plot_global_participation(gp, dip=dip, zoom=True, save_path=os.path.join(OUTPUT_DIR, "participation_npart_dip_zoom.png"))
+    del gp["amplitudes"]
     # with which atoms is each mode populated? one figure per element
     plot_mode_atom_distribution_by_element(
         modes_3d["eigenvectors"], elements, soft_mode_mask=modes_3d["soft_mode_mask"],
@@ -145,14 +167,15 @@ if __name__ == "__main__":
     print(f"  {tls_A_3d['is_tls'].sum()} / {len(tls_A_3d['atom_indices'])} "
           f"candidate atoms flagged as TLS (direct method).")
 
-    # one P(a_n) / a_n(t) grid per structure-based TLS candidate (none -> nothing is drawn)
+    # one P(a_n) / a_n(t) grid per structure-based TLS candidate (none -> nothing is drawn), in tls_candidates/
+    os.makedirs(os.path.join(OUTPUT_DIR, "tls_candidates"), exist_ok=True)
     for atom in np.where(tls_A_3d["is_tls"])[0]:
         for sel, tag in [("softest", "softest_modes"), ("largest_swing", "strongest_modes")]:
             cand_diag = candidate_diagnostics(tls_A_3d, modes_3d, atom, n_modes=10,
                                               mode_selection=sel)
             plot_mode_amplitude_grid(
                 cand_diag,
-                save_path=os.path.join(OUTPUT_DIR, f"tls_candidate_atom_{atom}_{tag}.png"))
+                save_path=os.path.join(OUTPUT_DIR, "tls_candidates", f"tls_candidate_atom_{atom}_{tag}.png"))
 
     # --- 3b. TLS detection: Method B (mode-amplitude bimodality), 3D ---
     print("\n=== TLS detection: Method B (mode-amplitude bimodality), 3D ===")
@@ -163,8 +186,9 @@ if __name__ == "__main__":
         min_weight_fraction=TLS_MIN_WEIGHT_FRACTION,
         min_switches=TLS_MIN_SWITCHES,
     )
-    print(f"  {tls_B_3d['is_tls_mode'].sum()} / {len(tls_B_3d['checked_modes'])} "
-          f"checked soft modes flagged as bimodal (TLS-like).")
+    print(f"  {tls_B_3d['is_bimodal_mode'].sum()} / {len(tls_B_3d['checked_modes'])} checked soft modes are bimodal; "
+          f"{tls_B_3d['is_tls_mode'].sum()} of them have a participation ratio below {TLS_MAX_PARTICIPATION_RATIO} "
+          f"(TLS-like): {tls_B_3d['is_tls'].sum()} atoms flagged.")
     
     amp_diag = mode_amplitude_diagnostics(modes_3d, n_modes=20)
     plot_mode_amplitude_grid(
@@ -260,6 +284,7 @@ if __name__ == "__main__":
     )
     softness_series, softness_pr_series, _ = softness_trajectory(
         trajectory, t0=0, frame_step=1, pr_max=SOFT_MODE_PR_MAX,
+        checkpoint=os.path.join(OUTPUT_DIR, "softness_trajectory.npz"),
     )
 
     # -- softness by element (plain + participation-weighted) --

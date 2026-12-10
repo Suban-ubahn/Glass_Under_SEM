@@ -250,6 +250,9 @@ def build_input(plan, dump_path):
         [f"fix             softnve all nve/limit {s['soft_start_max_disp_A']:g}",
          f"fix             softT all temp/berendsen {Tm:g} {Tm:g} {t_damp:g}"],
         ["unfix           softnve", "unfix           softT"])
+    # nve/limit does not conserve momentum: remove the net velocity it leaves, or the whole cell drifts in every later
+    # stage (the NVE production included)
+    w("velocity        all zero linear")
     run("melt",
         [f"fix             melt all nvt temp {Tm:g} {Tm:g} {t_damp:g}"],
         ["unfix           melt"])

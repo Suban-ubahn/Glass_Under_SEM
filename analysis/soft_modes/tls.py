@@ -39,7 +39,7 @@
 import numpy as np
 
 from ckernels import em_two_gaussians
-from config import TLS_FIT_WORKERS
+from config import TLS_FIT_WORKERS, TLS_MAX_PARTICIPATION_RATIO
 from cutoffs import CUTOFF_DICT
  
  
@@ -466,7 +466,8 @@ def detect_tls_direct_2d_slices(trajectory, n_slices=10, cutoff=CUTOFF_DICT,
  
 def detect_tls_amplitude(mode_result, delta_bic_threshold=6.0,
                           separation_threshold=1.5, min_weight_fraction=0.15,
-                          min_switches=2, n_check_modes=None, n_iter=100, seed=0):
+                          min_switches=2, n_check_modes=None, n_iter=100, seed=0,
+                          max_participation_ratio=TLS_MAX_PARTICIPATION_RATIO):
     """
     Method B: for each of the soft/localized modes already identified
     by soft_modes.soft_mode_analysis_3d()/_2d_slices() (`mode_result`
@@ -484,6 +485,10 @@ def detect_tls_amplitude(mode_result, delta_bic_threshold=6.0,
     modes if soft_mode_mask isn't present, e.g. if you built
     mode_result by hand.)
  
+    A TLS is a localized motion, so a bimodal mode only counts if its participation ratio is below
+    `max_participation_ratio` (config.TLS_MAX_PARTICIPATION_RATIO; None = no condition), and only the atoms
+    that move with it are flagged: the round(PR * N) atoms with the largest share of the mode.
+
     Requires mode_result["amplitudes"] — i.e. must come from an MD
     trajectory via soft_modes.py's high-level wrappers, not from
     modes_from_covariance() on a bare CAVIAR Green's tensor alone,
@@ -493,14 +498,17 @@ def detect_tls_amplitude(mode_result, delta_bic_threshold=6.0,
     -------
     dict with:
       "checked_modes" : (M,) the mode indices actually tested
-      "is_tls_mode"   : (M,) bool, same order as checked_modes
-      "tls_mode_idx"  : indices (into the FULL mode list) of modes
-                        flagged bimodal
+      "is_bimodal_mode": (M,) bool, same order: the amplitude is bimodal
+      "participation_ratio": (M,) PR of the checked modes
+      "is_tls_mode"   : (M,) bool, same order: bimodal AND PR below
+                        max_participation_ratio
+      "tls_mode_idx"  : indices (into the FULL mode list) of the TLS modes
       "delta_bic", "separation", "n_switches" : (M,) arrays
       "tls_score"     : (N,) per-atom score — sum of |eigenvector|^2
-                        over flagged bimodal modes (participation-
-                        weighted, same convention as
-                        soft_modes.atom_softness_scores)
+                        over the TLS modes, for the atoms that move with
+                        the mode (participation-weighted, same
+                        convention as soft_modes.atom_softness_scores);
+                        0 for all other atoms
       "is_tls"        : (N,) bool, tls_score > 0
     """
     if mode_result.get("amplitudes") is None:
@@ -537,14 +545,29 @@ def detect_tls_amplitude(mode_result, delta_bic_threshold=6.0,
     )
  
     n_atoms = eigenvectors.shape[0]
-    tls_mode_idx = check_idx[stats["is_tls"]]
+    is_bimodal = np.asarray(stats["is_tls"], dtype=bool)
+    if mode_result.get("participation") is not None:
+        pr = np.asarray(mode_result["participation"], dtype=float)[check_idx]
+    else:
+        share = np.sum(eigenvectors[:, :, check_idx] ** 2, axis=1)               # (N, M), sums to 1 per mode
+        pr = 1.0 / (n_atoms * np.sum(share ** 2, axis=0))
+    is_tls_mode = is_bimodal if max_participation_ratio is None else is_bimodal & (pr < max_participation_ratio)
+    tls_mode_idx = check_idx[is_tls_mode]
     tls_score = np.zeros(n_atoms)
-    for n in tls_mode_idx:
-        tls_score += np.sum(eigenvectors[:, :, n] ** 2, axis=1)
+    for j in np.where(is_tls_mode)[0]:
+        share = np.sum(eigenvectors[:, :, check_idx[j]] ** 2, axis=1)
+        if max_participation_ratio is None:
+            tls_score += share
+        else:
+            n_moving = max(1, int(round(pr[j] * n_atoms)))
+            moving = np.argpartition(-share, n_moving - 1)[:n_moving]
+            tls_score[moving] += share[moving]
  
     return {
         "checked_modes": check_idx,
-        "is_tls_mode": stats["is_tls"],
+        "is_bimodal_mode": is_bimodal,
+        "participation_ratio": pr,
+        "is_tls_mode": is_tls_mode,
         "tls_mode_idx": tls_mode_idx,
         "delta_bic": stats["delta_bic"],
         "separation": stats["separation"],

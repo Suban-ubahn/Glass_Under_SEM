@@ -76,6 +76,16 @@ def output_folder(script_name, dataset=None):
     return f"{script_name}_{key}"
 
 # ------------------------------------------------------------
+# Drift of the whole cell  (data_io/trajectory.py)
+#
+# load_trajectory() measures how the centre of mass moves, from the coordinates alone (nothing about how the data was
+# made is needed), and subtracts that motion from every frame before anything is analysed.
+# ------------------------------------------------------------
+
+REMOVE_DRIFT      = True    # False: frames exactly as in the file
+DRIFT_THRESHOLD_A = 0.01    # Å  — a centre of mass that never gets farther than this from its mean position counts as no drift
+
+# ------------------------------------------------------------
 # Voxel grid
 # ------------------------------------------------------------
 
@@ -170,6 +180,9 @@ TLS_DELTA_BIC_THRESHOLD  = 6.0    # Kass & Raftery "strong evidence" rule of thu
 TLS_SEPARATION_THRESHOLD = 1.5    # well separation, in units of mean in-well sigma
 TLS_MIN_WEIGHT_FRACTION  = 0.15   # smaller cluster must hold >= this fraction of frames
 TLS_MIN_SWITCHES         = 2      # >=1 full A->B->A round trip (not a 1-way D^2_min-like event)
+TLS_MAX_PARTICIPATION_RATIO = 0.01   # Method B: a bimodal mode only counts as TLS if its participation ratio PR (n_part / N) is below this
+                                     # (0.01 = at most 1 % of the atoms move with it); the atoms flagged are the round(PR * N) atoms with the
+                                     # largest share of that mode. None: no condition, every bimodal mode counts, with weight on all atoms
 TLS_FIT_WORKERS          = None   # parallel threads of the two-Gaussian fit behind the TLS tests; None = all CPU cores available to the process
 
 D2MIN_QUANTILE_THRESHOLD = 0.9    # "rearranged" = D^2_min above this quantile of its distribution
@@ -214,6 +227,13 @@ PCA_CONV_N_NULL        = 20        # shifted-column null runs (0 = none)
 
 # Participation of the full-system PCA modes (n_part = PR*N against mode index, participation_npart_3d.png)
 PCA_PARTICIPATION_N_NULL = 10      # shifted-column null runs (0 = none); ~10 s each at 6750 atoms
+# Dip of that curve (searched on log10(n_part), as it is plotted); the deepest dip (smallest n_part) is used
+PCA_PARTICIPATION_DIP_PROMINENCE     = 0.1    # minimum prominence of a dip, in decades of n_part (None = no detection)
+PCA_PARTICIPATION_DIP_REL_HEIGHT     = 0.1    # modes of the dip: within this x prominence of its minimum
+PCA_PARTICIPATION_DIP_SEARCH         = None   # (first, last) mode range searched for minima, or None = the whole spectrum
+PCA_PARTICIPATION_DIP_MAX_MODES      = 12     # amplitude panels of the dip at most (those with the smallest n_part)
+PCA_PARTICIPATION_DIP_ZOOM_FRACTION  = 0.02   # zoomed plot: this fraction of all modes on either side of the dip ...
+PCA_PARTICIPATION_DIP_ZOOM_MIN_MODES = 10     # ... but at least this many modes
 
 # Moving-window local PCA
 LOCAL_PCA_WINDOW_MODE        = "neighborhood"  # "neighborhood": centre atom + nearest neighbours (spatial); "index": atoms s..s+n-1
@@ -241,7 +261,16 @@ LOCAL_PCA_DIP_SEARCH         = None            # (first, last) local mode range 
 LOCAL_PCA_DIP_MAX_MODES      = 3               # investigate at most this many detected modes (largest prominence first)
 LOCAL_PCA_DIP_QUANTILES      = (0.05, 0.5, 0.95)   # representative windows: those at these quantiles of n_part of the mode (low, median, high)
 LOCAL_PCA_DIP_TOP_ATOMS      = 5               # atoms with the largest norm fraction listed per mode and window (CSV)
-
+# Softest / strongest modes of the participating atoms of the first and the deepest dip (local_pca_dip_atoms/)
+LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE = 0.5       # window looked at: the one whose n_part of the dip mode is at this quantile of all windows (0.5 = the median, i.e. the plotted curve)
+LOCAL_PCA_DIP_ATOM_N_MODES   = 10              # modes per plot
+# Amplitudes of the dip mode (the largest soft-end dip) in other windows of low participation, one page
+# (local_pca_dip_low_windows.png): the most two-peaked of the windows with the lowest n_part
+LOCAL_PCA_SOFT_DIP_MAX_MODE  = N_SOFT_MODES    # "soft end": dips whose minimum is below this local mode index; of these the one with the smallest n_part
+LOCAL_PCA_LOW_WINDOWS_QUANTILE = 0.05          # windows considered: n_part of that mode at most this quantile of all windows (0.05 = lowest 5 %)
+LOCAL_PCA_LOW_WINDOWS_COLS   = 6               # panels on the page: columns ...
+LOCAL_PCA_LOW_WINDOWS_ROWS   = 8               # ... and rows
+LOCAL_PCA_LOW_WINDOWS_DPI    = 100             # resolution of the page
 
 # ------------------------------------------------------------
 # Softness vs. holes (FFT) and defects
@@ -254,6 +283,8 @@ SOFTNESS_HOLE_N_BINS       = 3             # atoms of every frame split into thi
 SOFTNESS_DEFECT_K_LEVELS   = (0.0, 1.0, 2.0)   # degree of defect: z = how many standard deviations an atom's coordination lies below the mean of its element in that frame (defects are counted anew on every frame; only the edge cutoff, cutoffs.CUTOFF_DICT, is fixed); atoms are grouped by the number of these levels that z exceeds: z <= k0, k0 < z <= k1, ..., z > k_last. z > DEFECT_K is the defect classifier of graph/defects.py (classify_defects_statistical)
 SOFTNESS_DISTRIBUTION_BINS = 100           # histogram bins of the softness distributions
 LOCAL_SOFTNESS_WORKERS     = None          # parallel threads of the per-frame local-PCA softness (analysis/soft_modes/local_softness.py); None = all CPU cores available to the process
+PROGRESS_REPORT_EVERY_S    = 600           # seconds between progress lines (local softness, hole groups, defect groups, softness trajectory); the first comes after 30 s
+CHECKPOINT_EVERY_S         = 600           # seconds between two saves of a running softness_trajectory() to its checkpoint file
 
 
 # ------------------------------------------------------------
@@ -281,14 +312,18 @@ PIPELINE_ABTEM_DETECTOR = {"inner_radius_px": 0, "outer_radius_px": None, "cente
 # ------------------------------------------------------------
 # Animations  (visualization/animate/)
 #
-# A movie is not longer than ANIMATION_MAX_SECONDS: a longer trajectory is animated from its first frame on and only
-# as far as that takes (the frames after that are not even computed). The colour scales that were fixed from the final
-# frame of the trajectory still are (D2min, softness); the ones taken from the animated frames (hole strength,
-# defect cluster size) now come from the frames that are shown.
+# A movie has at most ANIMATION_FPS * ANIMATION_MAX_SECONDS frames: a longer trajectory is animated from its first frame
+# on and only as far as that takes (the frames after that are not even computed). Played at ANIMATION_FPS that is
+# ANIMATION_MAX_SECONDS; the slowed movies (D2min 3D, defect clusters, D2min / softness maps) show the same frames at
+# ANIMATION_SLOW_FPS and are longer. The D2min colour scale comes from the final frame of the trajectory; the scales
+# of softness, hole strength and defect cluster size come from the frames that are shown (the side-by-side movie with
+# distributions keeps the final frame for softness too).
 # ------------------------------------------------------------
 
 ANIMATION_FPS         = 12        # frame rate of every movie
-ANIMATION_MAX_SECONDS = 10        # longest movie (ANIMATION_FPS * ANIMATION_MAX_SECONDS = 120 frames)
+ANIMATION_MAX_SECONDS = 10        # frame limit: ANIMATION_FPS * ANIMATION_MAX_SECONDS = 120 frames
+ANIMATION_SLOWDOWN    = 0.2       # the slowed movies are played at a frame rate this much lower ...
+ANIMATION_SLOW_FPS    = ANIMATION_FPS * (1 - ANIMATION_SLOWDOWN)   # ... 9.6 frames per second: 120 frames = 12.5 s
 
 
 # ------------------------------------------------------------

@@ -20,7 +20,7 @@ from graph.defects import (
     build_defect_subgraph,
     get_connected_components,
 )
-from config import DEFECT_THRESHOLD, DEFECT_K, ANIMATION_FPS
+from config import DEFECT_THRESHOLD, DEFECT_K, ANIMATION_SLOW_FPS
 from cutoffs import CUTOFF_DICT
 
 
@@ -111,5 +111,5 @@ def animate_defects(trajectory, cutoff=CUTOFF_DICT,
         ax.set_zlim(0, pos_all[:, 2].max())
 
     ani = FuncAnimation(fig, update, frames=len(all_cluster_data), interval=100)
-    ani.save(save_path, fps=ANIMATION_FPS, dpi=200)
+    ani.save(save_path, fps=ANIMATION_SLOW_FPS, dpi=200)
     print(f"Saved: {save_path}")

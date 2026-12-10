@@ -29,8 +29,9 @@ from scipy.spatial import cKDTree
 
 from config import (
     VOXEL_EDGE, DEFECT_K,
-    SOFTNESS_HOLE_N_BINS, SOFTNESS_DEFECT_K_LEVELS,
+    SOFTNESS_HOLE_N_BINS, SOFTNESS_DEFECT_K_LEVELS, PROGRESS_REPORT_EVERY_S,
 )
+from utils import progress_reporter
 from cutoffs import CUTOFF_DICT
 from holes.fft import compute_Vcell, compute_Vloch, find_hole_peaks, voxel_to_position
 
@@ -52,17 +53,20 @@ def hole_proximity_groups(trajectory, voxel_edge=VOXEL_EDGE, n_bins=SOFTNESS_HOL
     group = np.full((n_frames, n_atoms), -1, dtype=int)
     edges = np.full((n_frames, n_bins + 1), np.nan)
 
+    tick = progress_reporter("hole groups", n_frames, PROGRESS_REPORT_EVERY_S)
     for t, atoms in enumerate(trajectory):
         Vcell = compute_Vcell(atoms, voxel_edge)
         Vloch = compute_Vloch(Vcell, voxel_edge)
         peak_idx, _ = find_hole_peaks(Vloch)
         hole_pos = voxel_to_position(peak_idx, voxel_edge)
         if len(hole_pos) == 0:
+            tick(t + 1)
             continue
         dist, _ = cKDTree(hole_pos).query(atoms.positions)
         e = np.quantile(dist, np.linspace(0, 1, n_bins + 1))
         edges[t] = e
         group[t] = np.clip(np.digitize(dist, e[1:-1]), 0, n_bins - 1)
+        tick(t + 1)
 
     return {"frame_indices": np.arange(n_frames), "group": group, "edges": edges}
 
@@ -87,6 +91,7 @@ def defect_groups_per_frame(trajectory, cutoff=CUTOFF_DICT, k=DEFECT_K, k_levels
     z = np.zeros((n_frames, n_atoms))
     mask = np.zeros((n_frames, n_atoms), dtype=bool)
 
+    tick = progress_reporter("defect groups", n_frames, PROGRESS_REPORT_EVERY_S)
     for t, atoms in enumerate(trajectory):
         g = atoms_to_pyg(atoms, cutoff)
         deg = compute_degrees(g).numpy()
@@ -99,6 +104,7 @@ def defect_groups_per_frame(trajectory, cutoff=CUTOFF_DICT, k=DEFECT_K, k_levels
             std = d.std(ddof=1) if m.sum() > 1 else 0.0
             z[t, m] = (mean - d) / std if std > 0 else 0.0
             mask[t, m] = d < mean - k * std
+        tick(t + 1)
 
     levels = np.asarray(k_levels, dtype=float)
     group = (z[:, :, None] > levels[None, None, :]).sum(axis=2)

@@ -24,8 +24,13 @@
 # returned sorted from softest (largest eigenvalue) to stiffest.
 # =============================================================
 
+import hashlib
+import os
+import time
+
 import numpy as np
 
+from config import CHECKPOINT_EVERY_S, PROGRESS_REPORT_EVERY_S
 from utils import unwrap_positions, compute_displacements
 
 # ------------------------------------------------------------
@@ -252,8 +257,8 @@ def participation_spectrum(u, masses=None, n_null=0, null_quantile=0.95, seed=0)
     is the rank of a sampling-noise eigenvalue, so this is the n_part that localisation-free noise gives at each rank.
 
     u : (T, N, D) centred displacements (compute_displacements()).
-    Returns dict: n_participating (T-1,), eigenvalues (T-1,), n_atoms, n_frames, null (n_null, T-1) or None,
-    null_median, null_high (T-1,) or None, quantile, n_null.
+    Returns dict: n_participating (T-1,), eigenvalues (T-1,), amplitudes (T, T-1) a_n(t) of the same modes, n_atoms,
+    n_frames, null (n_null, T-1) or None, null_median, null_high (T-1,) or None, quantile, n_null.
     """
     from analysis.soft_modes.pca_reliability import _shift_columns
 
@@ -262,10 +267,10 @@ def participation_spectrum(u, masses=None, n_null=0, null_quantile=0.95, seed=0)
 
     def n_part(x, overwrite=False):
         m = modes_from_displacements(x, masses=masses, n_modes=T - 1, overwrite_u=overwrite)
-        return m["eigenvalues"], participation_ratios(m["eigenvectors"]) * N
+        return m["eigenvalues"], participation_ratios(m["eigenvectors"]) * N, m["amplitudes"]
 
-    lam, npart = n_part(u)
-    out = {"n_participating": npart, "eigenvalues": lam, "n_atoms": N, "n_frames": T, "null": None,
+    lam, npart, amplitudes = n_part(u)
+    out = {"n_participating": npart, "eigenvalues": lam, "amplitudes": amplitudes, "n_atoms": N, "n_frames": T, "null": None,
            "null_median": None, "null_high": None, "quantile": null_quantile, "n_null": n_null}
     if n_null > 0:
         rng = np.random.default_rng(seed)
@@ -601,9 +606,62 @@ def _softness_from_gram(G, X, sqrt_m, n_dim, n_soft_modes=None, pr_max=None, n_m
     return softness, softness_pr
 
 
+def _hms(seconds):
+    h, rest = divmod(int(round(seconds)), 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}"
+
+
+def _time_left(lengths_done, seconds_done, lengths_left):
+    """
+    Estimated time for the windows still to do. The time of a window grows with its length w (about a*w^2 + b*w^3), so
+    a and b are fitted to the windows finished so far; with fewer than 8 of them the mean time is used.
+    """
+    w = np.asarray(lengths_done, dtype=float)
+    t = np.asarray(seconds_done, dtype=float)
+    left = np.asarray(lengths_left, dtype=float)
+    if len(w) >= 8:
+        coef = np.linalg.lstsq(np.stack([w ** 2, w ** 3], axis=1), t, rcond=None)[0]
+        if (coef >= 0).all():
+            return float((coef[0] * left ** 2 + coef[1] * left ** 3).sum())
+    return float(t.mean() * len(left))
+
+
+def _softness_signature(positions, masses, settings):
+    """Text that changes with the coordinates, the masses and the settings (a checkpoint is only used if it matches)."""
+    h = hashlib.sha1()
+    h.update(np.ascontiguousarray(positions))
+    h.update(np.ascontiguousarray(masses if masses is not None else np.zeros(0)))
+    return f"softness_trajectory|{positions.shape}|{settings}|{h.hexdigest()}"
+
+
+def _save_softness_checkpoint(path, softness, softness_pr, n_done, signature):
+    """Written to a temporary file first, so that a run stopped while writing leaves the previous checkpoint intact."""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        np.savez(f, softness=softness[:n_done], softness_pr=softness_pr[:n_done], n_done=n_done, signature=signature)
+    os.replace(tmp, path)
+
+
+def _load_softness_checkpoint(path, signature, n_atoms):
+    """(softness, softness_pr, n_done) of a checkpoint made for the same data and settings; None if there is none or it does not match."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with np.load(path) as z:
+            if str(z["signature"]) != signature or z["softness"].shape[1:] != (n_atoms,):
+                print(f"  softness trajectory: {path} belongs to other data or settings -- ignored, computed again")
+                return None
+            return z["softness"], z["softness_pr"], int(z["n_done"])
+    except Exception as e:                                          # e.g. a file that is cut off
+        print(f"  softness trajectory: {path} could not be read ({type(e).__name__}: {e}) -- ignored, computed again")
+        return None
+
+
 def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
                          n_soft_modes=None, pr_max=None, n_modes=None,
-                         atom_indices=None, max_frames=None):
+                         atom_indices=None, max_frames=None,
+                         checkpoint=None, report_every=PROGRESS_REPORT_EVERY_S, checkpoint_every=CHECKPOINT_EVERY_S):
     """
     Softness-score analogue of dynamics.flow_units.d2min_trajectory().
     Computes a per-atom softness field at every frame_indices[i] = t from
@@ -630,6 +688,14 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     n_modes, pr_max, mass_weight, atom_indices : as in soft_mode_analysis_3d().
     max_frames : int or None -- compute only the first max_frames frames of frame_indices (the reference is still
         the mean structure of the whole trajectory, so these fields are the same as in the full series).
+    checkpoint : path of an .npz file or None. The finished windows are written there (at most every
+        `checkpoint_every` seconds, and at the end); a file made for the same coordinates, masses and settings
+        (t0, frame_step, mass_weight, n_soft_modes, pr_max, n_modes) is read back first, so a stopped run goes on after
+        its last checkpoint and a finished one returns at once (also for a smaller max_frames). Every window is
+        computed on its own, so the numbers are the same as without a checkpoint. A file made for other data is
+        ignored and overwritten.
+    report_every : seconds between two progress lines (the first one comes after 30 s at the latest). The time left
+        is estimated from the windows finished so far, whose cost grows with their length.
 
     Returns
     -------
@@ -642,8 +708,6 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     else:
         positions = np.array([a.positions for a in trajectory])
     box = np.array([a.cell.array.diagonal() for a in trajectory])
-    u_all, _ = compute_displacements(unwrap_positions(positions, box))   # mean structure
-    del positions, box                  # the raw positions are not needed again (1.25 GB per 5000 frames x 10k atoms)
 
     masses = None
     if mass_weight:
@@ -652,9 +716,30 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
             masses = masses[atom_indices]
 
     frame_indices = list(range(t0, len(trajectory), frame_step))[:max_frames]
-    softness_series, softness_pr_series = [], []
+    n_total, n_atoms = len(frame_indices), positions.shape[1]
     if not frame_indices:
-        return softness_series, softness_pr_series, frame_indices
+        return [], [], frame_indices
+
+    signature = saved = None
+    softness_all, softness_pr_all = np.empty((n_total, n_atoms)), np.empty((n_total, n_atoms))
+    n_start = 0
+    if checkpoint is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(checkpoint)), exist_ok=True)
+        # the checkpoint also fits other max_frames: windows do not depend on how many of them are asked for
+        signature = _softness_signature(positions, masses, (t0, frame_step, mass_weight, n_soft_modes, pr_max, n_modes))
+        saved = _load_softness_checkpoint(checkpoint, signature, n_atoms)
+        if saved is not None:
+            n_start = min(saved[2], n_total)
+            softness_all[:n_start], softness_pr_all[:n_start] = saved[0][:n_start], saved[1][:n_start]
+            print(f"  softness trajectory: {checkpoint}: {n_start} of {n_total} frames finished already"
+                  + (" -- read from the file" if n_start == n_total else ", the rest is computed"))
+            saved = None
+        if n_start == n_total:
+            del positions
+            return list(softness_all), list(softness_pr_all), frame_indices
+
+    u_all, _ = compute_displacements(unwrap_positions(positions, box))   # mean structure
+    del positions, box                  # the raw positions are not needed again (1.25 GB per 5000 frames x 10k atoms)
 
     _, N, D = u_all.shape
     n_window_max = frame_indices[-1] - t0 + 1
@@ -665,29 +750,49 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
             sqrt_m = np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)
             X *= sqrt_m[None, :]                  # in place: u_all is not used otherwise below
         G = X @ X.T                               # every window needs a leading block of this matrix
-        for t in frame_indices:
+
+        def window(t):
             w = t - t0 + 1
-            softness, softness_pr = _softness_from_gram(
+            return _softness_from_gram(
                 G[:w, :w], X[:w], sqrt_m, D, n_soft_modes=n_soft_modes, pr_max=pr_max, n_modes=n_modes,
             )
-            softness_series.append(softness)
-            softness_pr_series.append(softness_pr)
-        return softness_series, softness_pr_series, frame_indices
+    else:
+        def window(t):
+            result = modes_from_displacements(u_all[t0:t + 1], masses=masses, n_modes=n_modes)
+            K = len(result["eigenvalues"])
+            k_soft = K if n_soft_modes is None else n_soft_modes
+            softness, _ = atom_softness_scores(
+                result["eigenvalues"], result["eigenvectors"],
+                n_soft_modes=k_soft, pr_max=pr_max,
+            )
+            softness_pr, _ = atom_softness_scores(
+                result["eigenvalues"], result["eigenvectors"],
+                n_soft_modes=k_soft, pr_max=pr_max, pr_weight=True,
+            )
+            return softness, softness_pr
 
-    for t in frame_indices:
-        result = modes_from_displacements(u_all[t0:t + 1], masses=masses, n_modes=n_modes)
-        K = len(result["eigenvalues"])
-        k_soft = K if n_soft_modes is None else n_soft_modes
-        softness, _ = atom_softness_scores(
-            result["eigenvalues"], result["eigenvectors"],
-            n_soft_modes=k_soft, pr_max=pr_max,
-        )
-        softness_pr, _ = atom_softness_scores(
-            result["eigenvalues"], result["eigenvectors"],
-            n_soft_modes=k_soft, pr_max=pr_max, pr_weight=True,
-        )
-        softness_series.append(softness)
-        softness_pr_series.append(softness_pr)
-        del result                      # the modes of this window are not needed once the next one is computed
+    lengths = [t - t0 + 1 for t in frame_indices]
+    lengths_done, seconds_done = [], []
+    t_start = time.time()
+    next_report, last_save, reported = t_start + min(30.0, report_every), t_start, False
+    for i in range(n_start, n_total):
+        t_window = time.time()
+        softness_all[i], softness_pr_all[i] = window(frame_indices[i])
+        lengths_done.append(lengths[i])
+        seconds_done.append(time.time() - t_window)             # without the time spent on writing a checkpoint
+        now = time.time()
+        if now >= next_report and i + 1 < n_total:
+            left = _time_left(lengths_done, seconds_done, lengths[i + 1:])
+            print(f"  softness trajectory: {100 * (i + 1) / n_total:5.1f} %  ({i + 1} of {n_total} frames)  "
+                  f"elapsed {_hms(now - t_start)}  time left about {_hms(left)}", flush=True)
+            next_report, reported = now + report_every, True
+        if checkpoint is not None and now - last_save >= checkpoint_every and i + 1 < n_total:
+            _save_softness_checkpoint(checkpoint, softness_all, softness_pr_all, i + 1, signature)
+            last_save = time.time()
+    if reported:
+        print(f"  softness trajectory: finished {n_total} frames in {_hms(time.time() - t_start)}", flush=True)
+    if checkpoint is not None:
+        _save_softness_checkpoint(checkpoint, softness_all, softness_pr_all, n_total, signature)
+        print(f"  softness trajectory: saved to {checkpoint}")
 
-    return softness_series, softness_pr_series, frame_indices
+    return list(softness_all), list(softness_pr_all), frame_indices

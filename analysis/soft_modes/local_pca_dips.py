@@ -33,7 +33,7 @@ import warnings
 
 import numpy as np
 
-from analysis.soft_modes.local_pca import local_pca, _periodic_tree
+from analysis.soft_modes.local_pca import local_pca, detect_participation_dips, _periodic_tree
 from analysis.soft_modes.pca_reliability import _flat
 
 CLASS_NAMES = ("low", "median", "high")
@@ -312,6 +312,184 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
     out.update({"window": window, "centre": centre, "n_part": n_part, "eigenvalue": lam, "sigma": sigma,
                 "excess_kurtosis": kur, "skewness": skw, "amplitude_diag": diag})
     return out
+
+
+# ------------------------------------------------------------
+# Full-system curve: its deepest dip
+# ------------------------------------------------------------
+
+def global_participation_dip(n_participating, prominence, rel_height, search=None, max_modes=12,
+                             zoom_fraction=0.02, zoom_min_modes=10):
+    """
+    Deepest dip (smallest n_part) of the full-system curve n_part(n), searched with detect_participation_dips() on
+    log10(n_part), as the curve is plotted (prominence in decades). None if there is no dip.
+
+    Returns dict: dips (that one dip, in the format of detect_participation_dips), minimum, first, last,
+    modes (the modes of the dip to show, at most max_modes: those with the smallest n_part, ascending),
+    zoom (first, last mode of the interval around the dip).
+    """
+    if prominence is None:
+        return None
+    y = np.asarray(n_participating, dtype=float)
+    d = detect_participation_dips(np.log10(y), prominence=prominence, rel_height=rel_height, search=search)
+    if len(d["minimum"]) == 0:
+        return None
+    i = int(np.argmin(d["value"]))
+    m, a, b = int(d["minimum"][i]), int(d["first"][i]), int(d["last"][i])
+    inside = np.arange(a, b + 1)
+    modes = np.sort(inside[np.argsort(y[inside], kind="stable")][:max_modes])
+    pad = max(int(round(zoom_fraction * len(y))), int(zoom_min_modes))
+    one = {"modes": inside, "minimum": np.array([m]), "first": np.array([a]), "last": np.array([b]),
+           "rel_height": float(rel_height)}
+    return {"dips": one, "minimum": m, "first": a, "last": b, "modes": modes,
+            "zoom": (max(a - pad, 0), min(b + pad, len(y) - 1))}
+
+
+# ------------------------------------------------------------
+# Local curve: the atoms and windows of particular dips
+# ------------------------------------------------------------
+
+def first_and_deepest_dips(dips):
+    """[(tag, dip index)] of the first dip (lowest mode) and the deepest one (smallest n_part); one entry if they coincide."""
+    if dips is None or len(dips["minimum"]) == 0:
+        return []
+    first = int(np.argmin(dips["minimum"]))
+    deepest = int(np.argmin(dips["value"]))
+    if first == deepest:
+        return [("first_and_deepest", first)]
+    return [("first", first), ("deepest", deepest)]
+
+
+def largest_soft_dip(dips, max_mode):
+    """Minimum mode of the dip with the smallest n_part among those below local mode index max_mode; None without one."""
+    if dips is None or len(dips["minimum"]) == 0:
+        return None
+    soft = np.where(dips["minimum"] < max_mode)[0]
+    if len(soft) == 0:
+        return None
+    return int(dips["minimum"][soft[np.argmin(dips["value"][soft])]])
+
+
+def window_mode_result(res, X, masses, w):
+    """
+    All modes of window w in the format of modes.soft_mode_analysis_3d(): eigenvalues (K,), real-space unit
+    eigenvectors (n, D, K), amplitudes (T, K) (mass-weighted), atom_indices (n,).
+    X : (T, N*D) mass-weighted centred displacements (pca_reliability._flat).
+    """
+    loc = res["local"]
+    atoms, cols, D = res["windows"][w], loc["columns"][w], loc["n_dim"]
+    Xw = X[:, cols]
+    V = loc.get("eigenvectors_mw")
+    if V is None:                                       # not stored: the same decomposition again
+        lam, V = np.linalg.eigh(Xw.T @ Xw / len(Xw))
+        V = V[:, ::-1]
+    else:
+        V = np.asarray(V[w], float)
+    Vr = V.reshape(len(atoms), D, -1)
+    if masses is not None:
+        Vr = Vr / np.sqrt(np.asarray(masses, float)[atoms])[:, None, None]
+    Vr = Vr / np.linalg.norm(Vr.reshape(len(atoms) * D, -1), axis=0)
+    return {"eigenvalues": np.asarray(loc["eigenvalues"][w], float), "eigenvectors": Vr,
+            "amplitudes": Xw @ V, "atom_indices": np.asarray(atoms)}
+
+
+def dip_atom_diagnostics(res, u, masses, symbols, quantile=0.5, n_modes=10):
+    """
+    For the first and the deepest dip of the local curve: the participating atoms of the dip mode, and for each of
+    them its softest and its strongest (largest lambda_n |e_{atom,n}|^2) modes, as for a TLS candidate.
+
+    The window is the one whose n_part of the dip mode is at `quantile` of all windows (representative_windows); the
+    participating atoms are the round(n_part) atoms with the largest share of the mode's norm in it.
+
+    Yields (name, diag): name = file name stem, diag for visualization.plot.plot_mode_amplitude_grid.
+    """
+    from analysis.soft_modes.tls import MODE_SELECTORS, _atom_motion_per_mode, mode_amplitude_diagnostics
+    chosen = first_and_deepest_dips(res.get("dips"))
+    if not chosen:
+        print("\n  no dip in the local participation curve: no per-atom mode plots")
+        return
+    if chosen[0][0] == "first_and_deepest":
+        print("\n  the first dip and the deepest dip are one and the same: plotted once")
+    X = _flat(np.asarray(u, float), masses)
+    unit = "√amu·Å" if masses is not None else "Å"
+    for tag, i in chosen:
+        m = int(res["dips"]["minimum"][i])
+        w = int(representative_windows(res["local"]["n_participating"][:, m], (quantile,))[0])
+        result = window_mode_result(res, X, masses, w)
+        p = norm_fractions(result["eigenvectors"][:, :, m])
+        n_part = 1.0 / (p ** 2).sum()
+        rows = np.argsort(-p, kind="stable")[:max(1, int(round(n_part)))]
+        what = {"first": "first dip", "deepest": "deepest dip",
+                "first_and_deepest": "first = deepest dip"}[tag]
+        print(f"  {what}: mode {m}, window {w}, n_part = {n_part:.1f} -> atoms {result['atom_indices'][rows].tolist()}")
+        share = len(p) * (result["eigenvectors"] ** 2).sum(axis=1)              # (n, K) x equal share
+        for row in rows:
+            atom = int(result["atom_indices"][row])
+            motion = _atom_motion_per_mode(result, row)
+            motion_pct = 100.0 * motion / motion.sum()
+            for selection, name in (("softest", "softest_modes"), ("largest_swing", "strongest_modes")):
+                idx = MODE_SELECTORS[selection](result, row, n_modes)
+                diag = mode_amplitude_diagnostics(
+                    {"amplitudes": result["amplitudes"][:, idx], "eigenvalues": result["eigenvalues"][idx],
+                     "participation": None}, n_modes=len(idx))
+                diag["labels"] = [f"mode {k}: {share[row, k]:.1f}x equal share, {motion_pct[k]:.1f}% of atom's motion"
+                                  for k in idx]
+                diag["units"] = [unit] * len(idx)
+                diag["title"] = (f"{what} (mode {m}), window {w}: atom {atom} ({symbols[atom]}, {100 * p[row]:.0f}% of "
+                                 f"the dip mode) - its {name.replace('_', ' ')}")
+                yield f"{tag}_dip_mode_{m}_atom_{atom}_{name}", diag
+
+
+def low_window_page(res, u, masses, mode, quantile=0.05, n_panels=48, delta_bic_threshold=6.0,
+                    separation_threshold=1.5, min_weight_fraction=0.15, min_switches=2):
+    """
+    The most two-peaked amplitudes of local mode `mode` among the windows whose n_part of that mode is at most the
+    `quantile` of all windows.
+
+    Ranking, with the quantities of the TLS test (tls.bimodality_test_batch): windows whose two fitted peaks are
+    separated, both populated and visited back and forth (separation, weight and switch criteria) come first; within
+    each group the larger delta-BIC (evidence for two Gaussians instead of one) comes first. A panel with a red title
+    passes the whole test.
+
+    Returns diag for visualization.plot.plot_mode_amplitude_grid (at most n_panels windows).
+    """
+    from analysis.soft_modes.tls import bimodality_test_batch, mode_amplitude_diagnostics
+    loc = res["local"]
+    n_part = loc["n_participating"][:, mode]
+    limit = np.quantile(n_part, quantile)
+    low = np.where(n_part <= limit)[0]
+    X = _flat(np.asarray(u, float), masses)
+    V_all = loc.get("eigenvectors_mw")
+    A = np.empty((len(X), len(low)))
+    for k, w in enumerate(low):
+        Xw = X[:, loc["columns"][w]]
+        if V_all is None:
+            v = np.linalg.eigh(Xw.T @ Xw / len(Xw))[1][:, ::-1][:, mode]
+        else:
+            v = np.asarray(V_all[w][:, mode], float)
+        A[:, k] = Xw @ v
+    standard = (A - A.mean(axis=0)) / np.maximum(A.std(axis=0), 1e-300)
+    stats = bimodality_test_batch(
+        standard.T[:, :, None], delta_bic_threshold=delta_bic_threshold, separation_threshold=separation_threshold,
+        min_weight_fraction=min_weight_fraction, min_switches=min_switches)
+    shape_ok = ((stats["separation"] > separation_threshold) & (stats["min_weight"] > min_weight_fraction)
+                & (stats["n_switches"] >= min_switches))
+    top = np.lexsort((-stats["delta_bic"], ~shape_ok))[:n_panels]           # last key first
+    windows = low[top]
+
+    diag = mode_amplitude_diagnostics(
+        {"amplitudes": A[:, top], "eigenvalues": loc["eigenvalues"][windows, mode], "participation": None},
+        n_modes=len(windows))
+    diag["is_tls"] = stats["is_tls"][top]                                    # the configured thresholds
+    centers = res["windows_info"].get("centers")
+    centre = res["windows"][windows, 0] if centers is None else np.asarray(centers)[windows]
+    diag["labels"] = [f"window {w} (centre atom {c}), n_part = {n_part[w]:.1f}" for w, c in zip(windows, centre)]
+    diag["units"] = ["√amu·Å" if masses is not None else "Å"] * len(windows)
+    diag["title"] = (f"Mode {mode} (dip mode): the {len(windows)} most two-peaked of the {len(low)} windows with "
+                     f"n_part <= {limit:.1f} (lowest {100 * quantile:g} % of {len(n_part)}), strongest first")
+    print(f"  dip mode {mode}: {len(low)} windows with n_part <= {limit:.1f}; {int(shape_ok.sum())} have two separated, "
+          f"revisited peaks, {int(stats['is_tls'].sum())} pass the whole TLS test; showing {len(windows)}")
+    return diag
 
 
 # ------------------------------------------------------------

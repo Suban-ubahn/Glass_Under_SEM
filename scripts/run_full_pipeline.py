@@ -51,6 +51,7 @@ import contextlib
 import os
 import time
 import traceback
+import types
 
 import sys
 
@@ -158,6 +159,41 @@ from visualization.plot import (
     plot_virtual_detector_heatmap,
 )
 
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def _check_modules_come_from_this_folder():
+    """
+    Stop before anything is written when a top-level module or package of the project (config, cutoffs, utils, data_io,
+    ...) was imported from anywhere but its place in PROJECT_ROOT, the folder above this script. Python looks on sys.path
+    first and in the editable install (pip install -e .) only after that, so a copy of config.py / utils.py / a package
+    in site-packages, in PYTHONPATH, in scripts/, or in the folder of an older install wins over this folder. The run
+    would then work with the dataset (config.ACTIVE_DATASET) and the code of that copy -- its output folder
+    outputs/run_full_pipeline_<tag>/ and its .done_<stage> markers (--resume) -- whatever config.py of this folder says.
+    The message goes to stdout: slurm/run_full_pipeline.sh sends that to slurm_pipeline_<job>.out, which is the file that
+    is read.
+    """
+    top_level = {n[:-3] for n in os.listdir(PROJECT_ROOT) if n.endswith(".py") and n != "setup.py"}
+    top_level |= {n for n in os.listdir(PROJECT_ROOT) if os.path.isfile(os.path.join(PROJECT_ROOT, n, "__init__.py"))}
+    stray = {}
+    for name in sorted(top_level):
+        path = getattr(sys.modules.get(name), "__file__", None)
+        expected = (os.path.join(PROJECT_ROOT, name + ".py"), os.path.join(PROJECT_ROOT, name, "__init__.py"))
+        if path and os.path.realpath(path) not in [os.path.realpath(e) for e in expected]:
+            stray[name] = os.path.realpath(path)
+    if stray:
+        listing = "\n".join(f"  {name:<14}{path}" for name, path in stray.items())
+        dataset = getattr(sys.modules.get("config"), "ACTIVE_DATASET", "?")
+        print(f"Project modules were not imported from {PROJECT_ROOT}:\n{listing}\n"
+              f"(the config that was imported has ACTIVE_DATASET = {dataset!r}: the dataset, the output folder and the "
+              f"--resume markers follow that, not {PROJECT_ROOT}/config.py).\n"
+              f"Another copy of the project comes before the editable install on Python's path: a non-editable install "
+              f"(pip list | grep -i glass) or a folder in PYTHONPATH (echo $PYTHONPATH). Remove it, then run  pip install -e .  "
+              f"in {PROJECT_ROOT}  and start again.", flush=True)
+        raise SystemExit(1)
+
+
+_check_modules_come_from_this_folder()
 OUTPUT_DIR = get_output_dir()      # outputs/run_full_pipeline_<tag>/
 
 STAGES = ("holes", "defects", "projection", "abtem", "d2min", "pca_global", "pca_local", "pca_local_softness")
@@ -185,11 +221,10 @@ def _stage_outputs(stage):
     (= the folder of this script, utils.get_output_dir()), which is set to the stage folder for the time of the stage.
     A stage folder that stays empty is removed.
     """
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
     directory = os.path.join(OUTPUT_DIR, stage)
     os.makedirs(directory, exist_ok=True)
     redirected = [m for m in list(sys.modules.values())
-                  if m is not sys.modules[__name__] and (getattr(m, "__file__", None) or "").startswith(root)
+                  if isinstance(m, types.ModuleType) and m is not sys.modules[__name__]
                   and vars(m).get("OUTPUT_DIR") == OUTPUT_DIR]
     for m in redirected:
         m.OUTPUT_DIR = directory

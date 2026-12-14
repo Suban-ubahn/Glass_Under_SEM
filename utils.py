@@ -329,6 +329,25 @@ def average_partial_pair_correlation(trajectory, z_i, z_j, r_max=8.0, dr=0.05, n
     return r, np.mean(g_all, axis=0)
 
 
+def partial_pair_correlations(trajectory, type_to_z=None, r_max=5.0, dr=0.05, n_frames=10):
+    """
+    Partial g_ij(r) of every pair of species of the dataset, averaged over n_frames evenly spaced frames: the curves
+    that get_cached_partial_cutoffs() takes the first peaks (graph edges, atomic radii) and the first minima
+    (neighbour cutoffs) from -- same r_max, dr and number of frames as there.
+
+    trajectory : list of ase.Atoms with REAL atomic numbers (data_io.trajectory.load_trajectory)
+    type_to_z  : dict, optional -- LAMMPS type -> atomic number (default: config.TYPE_TO_Z)
+
+    Returns dict {(z_i, z_j): (r, g_ij)} for all pairs of the species present, z_i <= z_j.
+    """
+    if type_to_z is None:
+        from config import TYPE_TO_Z   # local import: avoids a load-time cycle
+        type_to_z = TYPE_TO_Z
+    zs = sorted(set(type_to_z.values()))
+    return {(z_i, z_j): average_partial_pair_correlation(trajectory, z_i, z_j, r_max=r_max, dr=dr, n_frames=n_frames)
+            for i, z_i in enumerate(zs) for z_j in zs[i:]}
+
+
 # =============================================================
 # Cached, species-resolved cutoffs — one entry point for all
 # species pairs of the dataset.

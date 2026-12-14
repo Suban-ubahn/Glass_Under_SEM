@@ -5,7 +5,9 @@
 # the single entry points that gave the results of the Zr-Cu simulation; nothing in it depends on the
 # composition (elements, species pairs, cutoffs and radii come from the dataset, config.DATASETS).
 #
-#   holes        FFT holes (not KDTree): frame-0 check (scripts/demo_holes_fft.py) + hole animation
+#   holes        partial g(r) of every species pair (scripts/run_pair_correlation.py; the curves the cutoffs and
+#                atomic radii come from), FFT holes (not KDTree): frame-0 check (scripts/demo_holes_fft.py) + hole
+#                animation
 #   defects      graph defects: statistics and tracking (scripts/run_defect_stats.py) + defect-cluster animation
 #   projection   time-integrated hole / defect-cluster maps and their cross-correlation
 #                (scripts/build_projection_maps.py)
@@ -135,7 +137,7 @@ from config import (
     TLS_MIN_WEIGHT_FRACTION, TLS_SEPARATION_THRESHOLD, TRAJECTORY_FILE, VOXEL_EDGE,
     output_folder,
 )
-from cutoffs import CUTOFF_DICT, PARTIAL_CUTOFFS
+from cutoffs import CUTOFF_DICT, PARTIAL_CUTOFFS, PARTIAL_PEAKS
 from data_io.trajectory import load_trajectory
 from graph.build import atoms_to_pyg
 from graph.defects import (
@@ -143,7 +145,7 @@ from graph.defects import (
     track_defects_over_time,
 )
 from holes.fft import analyze_frame
-from utils import compute_displacements, get_output_dir, unwrap_positions
+from utils import compute_displacements, get_output_dir, partial_pair_correlations, unwrap_positions
 from visualization.animate import (
     animate_d2min_3d, animate_d2min_softness_side_by_side, animate_defects, animate_holes_fft,
 )
@@ -156,7 +158,7 @@ from visualization.plot import (
     plot_mode_atom_distribution_by_element, plot_participation_spectrum, plot_roc_curve,
     plot_soft_tls_scatter, plot_softness_defect_comparison, plot_softness_distribution_by_defect_degree,
     plot_softness_distribution_by_hole_proximity, plot_softness_hole_distance, plot_softness_map,
-    plot_virtual_detector_heatmap,
+    plot_partial_pair_correlations, plot_virtual_detector_heatmap,
 )
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -170,7 +172,7 @@ def _check_modules_come_from_this_folder():
     in site-packages, in PYTHONPATH, in scripts/, or in the folder of an older install wins over this folder. The run
     would then work with the dataset (config.ACTIVE_DATASET) and the code of that copy -- its output folder
     outputs/run_full_pipeline_<tag>/ and its .done_<stage> markers (--resume) -- whatever config.py of this folder says.
-    The message goes to stdout: slurm/run_full_pipeline.sh sends that to slurm_pipeline_<job>.out, which is the file that
+    The message goes to stdout: slurm/run_full_pipeline.sh sends that to outputs/slurm/slurm_pipeline_<job>.out, which is the file that
     is read.
     """
     top_level = {n[:-3] for n in os.listdir(PROJECT_ROOT) if n.endswith(".py") and n != "setup.py"}
@@ -268,6 +270,11 @@ def _defect_groups(trajectory):
 # =============================================================
 
 def stage_holes(trajectory):
+    # partial g(r) of every species pair: the curves the graph-edge cutoffs and the atomic radii of the hole finder
+    # come from (scripts/run_pair_correlation.py)
+    plot_partial_pair_correlations(partial_pair_correlations(trajectory), PARTIAL_CUTOFFS, PARTIAL_PEAKS,
+                                   save_path=_out("partial_pair_correlation.png"))
+
     # frame-0 check of the hole finder (scripts/demo_holes_fft.py)
     Vcell, Vloch, hole_positions, hole_strengths = analyze_frame(trajectory[0])
     print(f"Voxel edge : {VOXEL_EDGE} Å")

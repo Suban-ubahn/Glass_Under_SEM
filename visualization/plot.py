@@ -488,6 +488,45 @@ def plot_pair_correlation(r, g_r, cutoff_r=None, peak_r=None,
     plt.close()
     print(f"Saved: {save_path}")
 
+def plot_partial_pair_correlations(gr, cutoffs=None, peaks=None, save_path=None, ncols=3):
+    """
+    Partial radial pair correlation functions: one panel per species pair with g_ij(r), its first peak (graph-edge
+    distance, atomic radii) and its first minimum (neighbour cutoff) marked.
+
+    gr      : {(z_i, z_j): (r, g_ij)} -- utils.partial_pair_correlations()
+    cutoffs : {(z_i, z_j): first minimum (Å)} -- cutoffs.PARTIAL_CUTOFFS (optional)
+    peaks   : {(z_i, z_j): first peak (Å)}    -- cutoffs.PARTIAL_PEAKS   (optional)
+    """
+    from ase.data import chemical_symbols
+    if save_path is None:
+        save_path = os.path.join(OUTPUT_DIR, "partial_pair_correlation.png")
+    pairs = sorted(gr)
+    ncols = max(1, min(ncols, len(pairs)))
+    nrows = -(-len(pairs) // ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.6 * ncols, 3.4 * nrows), squeeze=False)
+    for ax, pair in zip(axes.ravel(), pairs):
+        r, g = gr[pair]
+        name = f"{chemical_symbols[pair[0]]}-{chemical_symbols[pair[1]]}"
+        ax.plot(r, g, color="black", linewidth=1.2, label=f"g(r) {name}")
+        if peaks is not None and pair in peaks:
+            ax.axvline(peaks[pair], color="tab:blue", linestyle="--", label=f"1st peak: {peaks[pair]:.2f} Å")
+        if cutoffs is not None and pair in cutoffs:
+            ax.axvline(cutoffs[pair], color="tab:red", linestyle="--",
+                       label=f"cutoff (1st minimum): {cutoffs[pair]:.2f} Å")
+        ax.set_xlim(r[0], r[-1])
+        ax.set_xlabel("r (Å)")
+        ax.set_ylabel("g(r)")
+        ax.set_title(name)
+        ax.legend(fontsize=8)
+    for ax in axes.ravel()[len(pairs):]:
+        ax.axis("off")
+    fig.suptitle("Partial radial pair correlation functions")
+    fig.tight_layout()
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    fig.savefig(save_path, dpi=300)
+    plt.close(fig)
+    print(f"Saved: {save_path}")
+
 def plot_d2min_histogram(d2min, save_path=None):
     """
     Histogram of D^2_min values across all atoms (log-y, since the

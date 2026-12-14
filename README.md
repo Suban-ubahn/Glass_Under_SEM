@@ -324,7 +324,7 @@ squeue -u $USER
 scontrol show job <JOBID>
 ```
 
-`run_pypty.sh` needs the simulation's output, so chain it with `--dependency=afterok`. Both scripts check GPU memory at start-up (`slurm/_gpu_guard.sh`); if the node's GPU is too full they exclude that node and requeue themselves. Logs are written to `slurm_*_<jobid>.out/.err` in the submit directory (gitignored). The reconstruction is expected to run for days, so `run_pypty.sh` uses the `defq` partition (7-day limit).
+`run_pypty.sh` needs the simulation's output, so chain it with `--dependency=afterok`. Both scripts check GPU memory at start-up (`slurm/_gpu_guard.sh`); if the node's GPU is too full they exclude that node and requeue themselves. Logs are written to `outputs/slurm/slurm_*_<jobid>.out/.err` (gitignored). Slurm does not create that folder, and a job whose log folder is missing fails at start without a log: `mkdir -p outputs/slurm` once after a fresh clone. The reconstruction is expected to run for days, so `run_pypty.sh` uses the `defq` partition (7-day limit).
 
 Do not `git pull` on the cluster while a job is running: the job reads and writes files under `outputs/`.
 

@@ -5,8 +5,8 @@
 # A requeued or resubmitted job continues: stages that finished are left out (--resume), and the softness trajectory and the
 # local softness go on from their checkpoint files.
 #SBATCH --job-name=glass_pipeline
-#SBATCH --output=slurm_pipeline_%j.out
-#SBATCH --error=slurm_pipeline_%j.err
+#SBATCH --output=outputs/slurm/slurm_pipeline_%j.out
+#SBATCH --error=outputs/slurm/slurm_pipeline_%j.err
 #SBATCH --time=7-00:00:00
 #SBATCH --partition=defq
 #SBATCH --nodes=1

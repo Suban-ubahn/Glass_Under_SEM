@@ -8,7 +8,7 @@
 # changing when more frames are added?"
 #
 # SETUP (identical to pca_reliability.py). X is the (T, P) matrix, one row per frame,
-# X[t, (i,d)] = sqrt(m_i) u[t,i,d], u = displacement from the time-averaged position.
+# X[t, (i,d)] = u[t,i,d], u = displacement from the time-averaged position.
 # C = X^T X / T = sum_n lambda_n v_n v_n^T,  a_n(t) = x_t . v_n,  lambda_n = (1/T) sum_t a_n(t)^2.
 #
 # ------------------------------------------------------------
@@ -374,7 +374,7 @@ def amplitude_acf_analysis(amplitudes, eigenvalues=None, n_modes=10, max_lag=Non
 _NULL_FIELDS = ("acf", "ar1_phi", "ar1_t_eff", "t_eff")
 
 
-def _temporal_null(u, masses, n_modes, observed, n_null, quantile, seed, acf_kwargs):
+def _temporal_null(u, n_modes, observed, n_null, quantile, seed, acf_kwargs):
     """
     The same PCA + amplitude_acf_analysis on n_null data sets in which every coordinate is shifted
     cyclically in time by its own random amount (pca_reliability._shift_columns): independent
@@ -393,7 +393,7 @@ def _temporal_null(u, masses, n_modes, observed, n_null, quantile, seed, acf_kwa
     runs = {s: {f: [] for f in _NULL_FIELDS} for s in ("amplitude", "squared")}
     for _ in range(n_null):
         un = _shift_columns(flat, rng).reshape(T, N, D)
-        m = modes_from_displacements(un, masses=masses, n_modes=n_modes)
+        m = modes_from_displacements(un, n_modes=n_modes)
         r = amplitude_acf_analysis(m["amplitudes"], n_modes=n_modes, **acf_kwargs)
         for s in runs:
             for f in _NULL_FIELDS:
@@ -412,13 +412,13 @@ def _temporal_null(u, masses, n_modes, observed, n_null, quantile, seed, acf_kwa
     return out
 
 
-def pca_temporal_analysis(u, masses=None, n_modes=10, n_null=0, null_quantile=0.95, seed=0,
+def pca_temporal_analysis(u, n_modes=10, n_null=0, null_quantile=0.95, seed=0,
                           **acf_kwargs):
     """
     Full-trajectory PCA (as the pipeline: modes_from_displacements) followed by
     amplitude_acf_analysis() on its leading amplitudes.
 
-    u, masses : as in pca_reliability_test(). acf_kwargs : see amplitude_acf_analysis().
+    u : as in pca_reliability_test(). acf_kwargs : see amplitude_acf_analysis().
     n_null : number of shifted-column null data sets (0 = none), see _temporal_null() and the
         IN-SAMPLE CAVEAT in the file header: the per-mode ACF / T_eff of a P >> T PCA is dominated by
         the selection of smooth temporal patterns and must be read against this null.
@@ -427,12 +427,12 @@ def pca_temporal_analysis(u, masses=None, n_modes=10, n_null=0, null_quantile=0.
     coordinates, first-negative truncation) for comparison with the per-mode values, and
     res["null"] (see _temporal_null) when n_null > 0.
     """
-    modes = modes_from_displacements(u, masses=masses, n_modes=n_modes)
+    modes = modes_from_displacements(u, n_modes=n_modes)
     res = amplitude_acf_analysis(modes["amplitudes"], modes["eigenvalues"],
                                  n_modes=n_modes, **acf_kwargs)
-    res["pooled_t_eff"] = _effective_frames(_flat(u, masses))
+    res["pooled_t_eff"] = _effective_frames(_flat(u))
     if n_null > 0:
-        res["null"] = _temporal_null(u, masses, n_modes, res, n_null, null_quantile, seed, acf_kwargs)
+        res["null"] = _temporal_null(u, n_modes, res, n_null, null_quantile, seed, acf_kwargs)
     return res
 
 
@@ -570,7 +570,7 @@ def _convergence_core(X, lengths, n_modes, subspace_dim, matching, recenter, kee
     return out
 
 
-def pca_convergence(u, masses=None, lengths=(20, 40, 60, 80, 101), n_modes=10, subspace_dim=5,
+def pca_convergence(u, lengths=(20, 40, 60, 80, 101), n_modes=10, subspace_dim=5,
                     matching="max", recenter=True, n_null=20, quantile=0.95, seed=0):
     """
     Repeat the PCA on the first L frames, L in `lengths`, and compare with the longest segment
@@ -578,7 +578,7 @@ def pca_convergence(u, masses=None, lengths=(20, 40, 60, 80, 101), n_modes=10, s
 
     Parameters
     ----------
-    u, masses : as in pca_reliability_test().
+    u : as in pca_reliability_test().
     lengths : segment lengths in frames (clipped to T, sorted, duplicates removed). The longest one
         is the reference.
     n_modes : number of leading reference modes followed (eigenvalues, matching).
@@ -604,7 +604,7 @@ def pca_convergence(u, masses=None, lengths=(20, 40, 60, 80, 101), n_modes=10, s
       null_subspace_overlap (n_null, n_len), null_subspace_overlap_next (n_null, n_len-1),
       null_matched_overlap (n_null, n_len)   (mean over modes), null_quantile
     """
-    X = _flat(u, masses)
+    X = _flat(u)
     T, P = X.shape
     lengths = np.unique(np.minimum(np.asarray(lengths, dtype=int), T))
     min_rank = int(lengths[0]) - (1 if recenter else 0)

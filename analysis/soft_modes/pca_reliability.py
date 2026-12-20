@@ -3,7 +3,7 @@
 # trajectory be trusted?
 #
 # SETUP. X is the (T, P) matrix with one row per frame and P = N*D columns
-# (one per coordinate of one atom): X[t, (i,d)] = sqrt(m_i) * u[t,i,d], u = the
+# (one per coordinate of one atom): X[t, (i,d)] = u[t,i,d], u = the
 # displacement from the time-averaged position, so every column has mean 0.
 # Its covariance matrix is C = X^T X / T (P x P). PCA = eigen-decomposition
 #     C v_n = lambda_n v_n,   |v_n| = 1,   lambda_1 >= lambda_2 >= ...
@@ -66,25 +66,17 @@
 # collective modes; p = (1 + number of null runs with a value >= the observed one) / (n_null + 1).
 # That null keeps every coordinate's variance, so it already contains "atoms that simply vibrate more
 # look soft in both halves". To see how much of the map is just that, two references without PCA are
-# added: the per-atom mean-square displacement map m_i <|u_i|^2> compared half against half in the same
+# added: the per-atom mean-square displacement map <|u_i|^2> compared half against half in the same
 # way, and the Spearman correlation between each half's softness map and its own MSD map.
 # =============================================================
 
 import numpy as np
 
 
-def _flat(u, masses=None, overwrite_u=False):
-    """The (T, N*D) matrix modes_from_displacements() decomposes.
-    overwrite_u: do the mass weighting in place in u (no second copy of the matrix); u must not be used afterwards."""
+def _flat(u):
+    """The (T, N*D) matrix modes_from_displacements() decomposes."""
     T, N, D = u.shape
-    flat = np.asarray(u, dtype=float).reshape(T, N * D)
-    if masses is not None:
-        w = np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)[None, :]
-        if overwrite_u:
-            flat *= w
-        else:
-            flat = flat * w
-    return flat
+    return np.asarray(u, dtype=float).reshape(T, N * D)
 
 
 def _pca(X, k):
@@ -144,14 +136,13 @@ def _effective_frames(X):
     return float(T / (1 + 2 * np.sum((1 - k / T) * r[1:kmax])))
 
 
-def pca_reliability_test(u, masses=None, n_null=100, quantile=0.95,
+def pca_reliability_test(u, n_null=100, quantile=0.95,
                          n_modes_tested=20, seed=0):
     """
     Parameters
     ----------
     u : (T, N, D) centred displacements -- the same array that is passed to
         modes_from_displacements() (see utils.compute_displacements()).
-    masses : (N,) array or None -- the same masses (None = no mass weighting).
     n_null : number of null data sets.
     quantile : a mode counts as above chance when its retained fraction beats this
         quantile of the null runs (0.95 = beats 95 % of them).
@@ -173,7 +164,7 @@ def pca_reliability_test(u, masses=None, n_null=100, quantile=0.95,
       efficiency         float    sum(held_out) / sum(in_sample) over the first n_reproducible modes
       quantile, n_null
     """
-    X = _flat(u, masses)
+    X = _flat(u)
     T, P = X.shape
     K = min(T - 1, P)
     Ks = max(1, min(n_modes_tested, T // 2 - 1, P))
@@ -239,38 +230,37 @@ def _top_overlap(a, b, fraction):
     return len(np.intersect1d(np.argsort(a)[::-1][:q], np.argsort(b)[::-1][:q])) / q
 
 
-def _half_softness(u, masses, n_soft_modes, pr_max):
+def _half_softness(u, n_soft_modes, pr_max):
     """Softness maps (N,) of the first and of the second half of the frames (same recipe as the pipeline)."""
     from analysis.soft_modes.modes import modes_from_displacements, atom_softness_scores
     h = len(u) // 2
     maps = []
     for part in (u[:h], u[h:]):
-        m = modes_from_displacements(part - part.mean(axis=0), masses=masses)
+        m = modes_from_displacements(part - part.mean(axis=0))
         s, _ = atom_softness_scores(m["eigenvalues"], m["eigenvectors"],
                                     n_soft_modes=n_soft_modes, pr_max=pr_max)
         maps.append(s)
     return maps
 
 
-def _half_msd(u, masses):
-    """Mean-square displacement per atom (mass-weighted, no PCA) of the first and of the second half."""
+def _half_msd(u):
+    """Mean-square displacement per atom (no PCA) of the first and of the second half."""
     h = len(u) // 2
-    w = np.ones(u.shape[1]) if masses is None else np.asarray(masses, dtype=float)
     out = []
     for part in (u[:h], u[h:]):
         part = part - part.mean(axis=0)
-        out.append((w[None, :, None] * part ** 2).sum(axis=2).mean(axis=0))
+        out.append((part ** 2).sum(axis=2).mean(axis=0))
     return out
 
 
-def softness_reproducibility_test(u, masses=None, n_soft_modes=20, pr_max=None,
+def softness_reproducibility_test(u, n_soft_modes=20, pr_max=None,
                                   top_fraction=0.05, n_null=100, quantile=0.95, seed=0):
     """
     TEST 2 (see the header of this file for the definitions).
 
     Parameters
     ----------
-    u, masses : as in pca_reliability_test().
+    u : as in pca_reliability_test().
     n_soft_modes, pr_max : as in soft_mode_analysis_3d() (use the same values as the pipeline).
     top_fraction : the share of softest atoms used for the overlap (0.05 = the TLS candidate selection).
     n_null, quantile : number of null data sets, and the quantile of them to compare against.
@@ -281,7 +271,7 @@ def softness_reproducibility_test(u, masses=None, n_soft_modes=20, pr_max=None,
       softness_a, softness_b       (N,)  softness map of the first / second half
       spearman                     Spearman rank correlation of the two maps
       top_overlap                  share of the top_fraction softest atoms of A that are also in B's
-      msd_a, msd_b                 (N,)  per-atom mean-square displacement (mass-weighted, no PCA) of each half
+      msd_a, msd_b                 (N,)  per-atom mean-square displacement (no PCA) of each half
       spearman_msd, top_overlap_msd     the same two numbers for the MSD maps (the no-PCA reference)
       spearman_softness_msd        mean over the two halves of the Spearman correlation between that half's
                                    softness map and its MSD map (1 = the PCA map is just the MSD map)
@@ -292,16 +282,16 @@ def softness_reproducibility_test(u, masses=None, n_soft_modes=20, pr_max=None,
     """
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
-    sa, sb = _half_softness(u, masses, n_soft_modes, pr_max)
+    sa, sb = _half_softness(u, n_soft_modes, pr_max)
     rho, top = _spearman(sa, sb), _top_overlap(sa, sb, top_fraction)
-    ma, mb = _half_msd(u, masses)
+    ma, mb = _half_msd(u)
 
     rng = np.random.default_rng(seed)
     rho_null = np.empty(n_null)
     top_null = np.empty(n_null)
     flat = u.reshape(T, N * D)
     for r in range(n_null):
-        a, b = _half_softness(_shift_columns(flat, rng).reshape(T, N, D), masses,
+        a, b = _half_softness(_shift_columns(flat, rng).reshape(T, N, D),
                               n_soft_modes, pr_max)
         rho_null[r], top_null[r] = _spearman(a, b), _top_overlap(a, b, top_fraction)
 

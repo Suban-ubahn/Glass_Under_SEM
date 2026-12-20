@@ -37,7 +37,7 @@ from utils import unwrap_positions, compute_displacements
 # Quasi-harmonic mode decomposition
 # ------------------------------------------------------------
 
-def modes_from_displacements(u, masses=None, n_modes=None, overwrite_u=False):
+def modes_from_displacements(u, n_modes=None):
     """
     Diagonalize the (N*D, N*D) displacement covariance matrix
     WITHOUT ever forming it explicitly, via the economy SVD of the
@@ -61,41 +61,17 @@ def modes_from_displacements(u, masses=None, n_modes=None, overwrite_u=False):
     ----------
     u : (T, N, D) array — centered displacements, e.g. from
         compute_displacements().
-    masses : (N,) array, optional — atomic masses (amu). If given,
-        displacements are mass-weighted (u -> sqrt(m) * u) before the
-        SVD — the physically correct quasi-harmonic treatment for a
-        system with more than one species (Zr and Cu differ by a
-        factor ~1.4 in mass). This mirrors CAVIAR Eq. 6, which
-        mass-weights correlations to get a proper dynamical matrix.
-        Without this, a genuinely stiff-but-light-atom mode can
-        outrank a real soft spot just because light atoms rattle more
-        per unit force constant.
     n_modes : int, optional — keep only the top n_modes softest
         modes (default: all min(T, N*D) resolvable by the SVD).
-    overwrite_u : bool — only with masses: do the mass weighting in place in `u` (saves one copy of the
-        (T, N*D) matrix at the memory peak of the SVD). `u` is then modified and must not be used by the
-        caller afterwards. Default False: `u` is never touched. The result is the same either way.
 
     Returns
     -------
     dict with:
-      eigenvalues  : (K,) array, descending (softest first). Units:
-                     Å^2 if masses=None; amu·Å^2 (mass-weighted — the
-                     physically meaningful generalized-coordinate
-                     units for a multi-species system, analogous to
-                     CAVIAR's mass-weighted dynamical matrix, Eq. 6)
-                     if masses is given. Don't compare eigenvalues
-                     across a mass_weight=True run and a
-                     mass_weight=False run directly — participation
-                     ratios and the softness score (computed from
-                     `eigenvectors`, always real-space and unit-norm)
-                     stay comparable either way.
-      eigenvectors : (N, D, K) array, unit-norm in REAL (not
-                     mass-weighted) displacement space —
+      eigenvalues  : (K,) array, descending (softest first), in Å^2.
+      eigenvectors : (N, D, K) array, unit-norm displacement vectors —
                      eigenvectors[:, :, n] is mode n.
-      amplitudes   : (T, K) array — amplitudes[:, n] = a_n(t), in the
-                     same units as eigenvalues' square root (Å if
-                     masses=None; sqrt(amu)·Å if mass-weighted) —
+      amplitudes   : (T, K) array — amplitudes[:, n] = a_n(t), in Å
+                     (the square root of the eigenvalues' unit) —
                      fine for the bimodality SHAPE test in
                      tls_detection.py, which only cares about
                      relative separation vs. spread, not absolute
@@ -107,15 +83,6 @@ def modes_from_displacements(u, masses=None, n_modes=None, overwrite_u=False):
     # at 5000 frames x 10k atoms); the large intermediates are released as soon as they are no longer needed.
     flat = u.reshape(T, N * D)
 
-    sqrt_m = None
-    if masses is not None:
-        masses = np.asarray(masses, dtype=float)
-        sqrt_m = np.repeat(np.sqrt(masses), D)   # (N*D,)
-        if flat.dtype == np.float64 and (overwrite_u or not np.may_share_memory(flat, u)):
-            flat *= sqrt_m[None, :]                  # allowed to change u, or flat is already a private copy
-        else:
-            flat = flat * sqrt_m[None, :]
-
     A, S, Vt = np.linalg.svd(flat, full_matrices=False)
     del flat
 
@@ -126,13 +93,7 @@ def modes_from_displacements(u, masses=None, n_modes=None, overwrite_u=False):
     amplitudes = A * S[None, :]                    # (T, K)
     del A
 
-    V = Vt.T                                        # (N*D, K), mass-weighted basis
-    if sqrt_m is not None:
-        V = V / sqrt_m[:, None]                      # back to real-space displacement (a new array)
-        del Vt                                       # the SVD factor is not referenced any more
-        norms = np.linalg.norm(V, axis=0)
-        norms[norms == 0] = 1.0
-        V /= norms[None, :]                          # re-normalize to unit vectors (in place)
+    V = Vt.T                                        # (N*D, K)
 
     eigenvectors = V.reshape(N, D, -1)
 
@@ -145,7 +106,7 @@ def modes_from_displacements(u, masses=None, n_modes=None, overwrite_u=False):
     }
 
 
-def modes_from_covariance(C, n_atoms, n_dim, masses=None, n_modes=None):
+def modes_from_covariance(C, n_atoms, n_dim, n_modes=None):
     """
     Same idea as modes_from_displacements(), but starting from an
     already-built (N*D, N*D) covariance / Green's-tensor matrix
@@ -157,23 +118,10 @@ def modes_from_covariance(C, n_atoms, n_dim, masses=None, n_modes=None):
     Parameters
     ----------
     C : (N*D, N*D) array — symmetric covariance/Green's tensor, built
-        from RAW (NOT mass-weighted) displacements u = r - r0
+        from the displacements u = r - r0
         (CAVIAR's own Eq. 2 is exactly this: an unweighted second
         moment), ordered atom-major (row/col index = atom*n_dim + dim),
         matching CAVIAR's (l, kappa, alpha) flattening.
-    masses : (N,) array, optional — mass-weighting, applied as the
-        similarity transform C -> M^{1/2} C M^{1/2} before
-        diagonalizing (M = diag(mass per dof)). This MULTIPLIES by
-        sqrt(mass), not divides: if q = M^{1/2}u is the mass-weighted
-        displacement, then <qq^T> = M^{1/2}<uu^T>M^{1/2} = M^{1/2} C M^{1/2}
-        — matching modes_from_displacements(), which mass-weights
-        displacements the same way (u -> sqrt(m)*u) before computing
-        their covariance via SVD. (An earlier version of this function
-        divided instead of multiplied here — a sign error caught by
-        directly comparing this function's output against
-        modes_from_displacements() on the same data: eigenvalues were
-        off by ~100x and nearly half the eigenvectors didn't match.
-        See scripts/test_modes_from_covariance.py.)
 
     Returns
     -------
@@ -184,11 +132,6 @@ def modes_from_covariance(C, n_atoms, n_dim, masses=None, n_modes=None):
     participation-ratio-based softness works here.
     """
     C = np.asarray(C, dtype=float)
-    sqrt_m = None
-    if masses is not None:
-        masses = np.asarray(masses, dtype=float)
-        sqrt_m = np.repeat(np.sqrt(masses), n_dim)
-        C = C * sqrt_m[:, None] * sqrt_m[None, :]
 
     eigenvalues, V = np.linalg.eigh(C)
     order = np.argsort(eigenvalues)[::-1]            # descending = softest first
@@ -196,12 +139,6 @@ def modes_from_covariance(C, n_atoms, n_dim, masses=None, n_modes=None):
 
     if n_modes is not None:
         eigenvalues, V = eigenvalues[:n_modes], V[:, :n_modes]
-
-    if sqrt_m is not None:
-        V = V / sqrt_m[:, None]
-        norms = np.linalg.norm(V, axis=0)
-        norms[norms == 0] = 1.0
-        V = V / norms[None, :]
 
     eigenvectors = V.reshape(n_atoms, n_dim, -1)
     return {
@@ -242,12 +179,12 @@ def participation_ratios(eigenvectors):
     return 1.0 / (N * np.sum(p ** 2, axis=0))
 
 
-def participation_spectrum(u, masses=None, n_null=0, null_quantile=0.95, seed=0):
+def participation_spectrum(u, n_null=0, null_quantile=0.95, seed=0):
     """
     Effective number of atoms n_part = PR * N of ALL non-zero modes (T-1 of them) of the full-system PCA, against
     mode index (0 = softest): the full-system counterpart of the median n_part(n) curve of the local windows
-    (local_pca_participation.png, right panel). Same conventions as modes_from_displacements() (mass-weighted PCA,
-    real-space unit eigenvectors) and participation_ratios(); n_part lies in [1, N]: N = a mode spread evenly over
+    (local_pca_participation.png, right panel). Same conventions as modes_from_displacements() (unit
+    eigenvectors) and participation_ratios(); n_part lies in [1, N]: N = a mode spread evenly over
     all atoms, 1 = a mode on a single atom. The values are out of N atoms and are not comparable with the local
     ones (out of the n atoms of a window).
 
@@ -265,8 +202,8 @@ def participation_spectrum(u, masses=None, n_null=0, null_quantile=0.95, seed=0)
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
 
-    def n_part(x, overwrite=False):
-        m = modes_from_displacements(x, masses=masses, n_modes=T - 1, overwrite_u=overwrite)
+    def n_part(x):
+        m = modes_from_displacements(x, n_modes=T - 1)
         return m["eigenvalues"], participation_ratios(m["eigenvectors"]) * N, m["amplitudes"]
 
     lam, npart, amplitudes = n_part(u)
@@ -275,8 +212,8 @@ def participation_spectrum(u, masses=None, n_null=0, null_quantile=0.95, seed=0)
     if n_null > 0:
         rng = np.random.default_rng(seed)
         flat = u.reshape(T, N * D)
-        runs = np.stack([n_part(_shift_columns(flat, rng).reshape(T, N, D), overwrite=True)[1]
-                         for _ in range(n_null)])      # every shifted copy is used once: weighted in place
+        runs = np.stack([n_part(_shift_columns(flat, rng).reshape(T, N, D))[1]
+                         for _ in range(n_null)])
         out.update(null=runs, null_median=np.median(runs, axis=0), null_high=np.quantile(runs, null_quantile, axis=0))
     return out
 
@@ -349,7 +286,7 @@ def atom_softness_scores(eigenvalues, eigenvectors, n_soft_modes=20,
 # High-level 3D (full system) wrapper
 # ------------------------------------------------------------
 
-def soft_mode_analysis_3d(trajectory, atom_indices=None, mass_weight=True,
+def soft_mode_analysis_3d(trajectory, atom_indices=None,
                            n_modes=200, n_soft_modes=20, pr_max=None,
                            reference_frame=None):
     """
@@ -362,7 +299,6 @@ def soft_mode_analysis_3d(trajectory, atom_indices=None, mass_weight=True,
     atom_indices : array of int, optional — restrict to a subset of
         atoms (e.g. one species, or a spatial region); defaults to
         all atoms.
-    mass_weight : bool — see modes_from_displacements().
     n_modes : int, optional — cap the number of SVD modes computed
         (default 200). Only the softest end of the spectrum is ever
         used downstream, so capping this bounds runtime/memory on a
@@ -401,17 +337,11 @@ def soft_mode_analysis_3d(trajectory, atom_indices=None, mass_weight=True,
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     positions = unwrap_positions(positions, box)
 
-    masses = None
-    if mass_weight:
-        masses = trajectory[0].get_masses()
-        if atom_indices is not None:
-            masses = masses[atom_indices]
-
     n_atoms_used = positions.shape[1]
     reference = None if reference_frame is None else positions[reference_frame].copy()
     u, reference = compute_displacements(positions, reference=reference)
     del positions, box                        # only u is needed from here on (1.25 GB per 5000 frames x 10k atoms)
-    result = modes_from_displacements(u, masses=masses, n_modes=n_modes, overwrite_u=True)
+    result = modes_from_displacements(u, n_modes=n_modes)
     del u
 
     softness, mode_mask = atom_softness_scores(
@@ -458,7 +388,7 @@ def assign_z_slices(mean_z, n_slices=10):
     return slice_idx, edges
 
 
-def soft_mode_analysis_2d_slices(trajectory, n_slices=10, mass_weight=True,
+def soft_mode_analysis_2d_slices(trajectory, n_slices=10,
                                   n_modes=200, n_soft_modes=20, pr_max=None,
                                   min_atoms_per_slice=8, reference_frame=None):
     """
@@ -507,8 +437,6 @@ def soft_mode_analysis_2d_slices(trajectory, n_slices=10, mass_weight=True,
     mean_pos = positions_3d.mean(axis=0)
     slice_idx, z_edges = assign_z_slices(mean_pos[:, 2], n_slices=n_slices)
 
-    masses_all = trajectory[0].get_masses() if mass_weight else None
-
     N = positions_3d.shape[1]
     softness_full = np.full(N, np.nan)
     softness_pr_weighted_full = np.full(N, np.nan)
@@ -521,11 +449,10 @@ def soft_mode_analysis_2d_slices(trajectory, n_slices=10, mass_weight=True,
             continue
 
         pos_xy = positions_3d[:, idx, :2]                        # (T, n_s, 2)
-        masses = masses_all[idx] if masses_all is not None else None
 
         ref_xy = None if reference_frame is None else pos_xy[reference_frame]
         u, reference = compute_displacements(pos_xy, reference=ref_xy)
-        result = modes_from_displacements(u, masses=masses, n_modes=n_modes)
+        result = modes_from_displacements(u, n_modes=n_modes)
 
         softness, mode_mask = atom_softness_scores(
             result["eigenvalues"], result["eigenvectors"],
@@ -561,17 +488,17 @@ def soft_mode_analysis_2d_slices(trajectory, n_slices=10, mass_weight=True,
 # computes D^2_min -- a growing window relative to a fixed t0
 # ------------------------------------------------------------
 
-def _softness_from_gram(G, X, sqrt_m, n_dim, n_soft_modes=None, pr_max=None, n_modes=None,
+def _softness_from_gram(G, X, n_dim, n_soft_modes=None, pr_max=None, n_modes=None,
                         block=512):
     """
     Softness and participation-weighted softness of one window, as atom_softness_scores() gives them for
     modes_from_displacements() of that window, from the window's frames x frames matrix instead of an SVD.
 
-    If X = A S V^T (X: the window's mass-weighted displacements, (w, N*D)), then G = X X^T = A S^2 A^T,
+    If X = A S V^T (X: the window's displacements, (w, N*D)), then G = X X^T = A S^2 A^T,
     so eigh(G) gives S^2 and A, and X^T A = V S: every column is a mode shape times its singular value.
     The factor drops out, because every mode is normalised over the atoms anyway.
 
-    G : (w, w) = X @ X.T;  X : (w, N*D);  sqrt_m : (N*D,) or None;  block : modes handled at once (memory only).
+    G : (w, w) = X @ X.T;  X : (w, N*D);  block : modes handled at once (memory only).
     """
     w, n_dof = X.shape
     N = n_dof // n_dim
@@ -588,8 +515,6 @@ def _softness_from_gram(G, X, sqrt_m, n_dim, n_soft_modes=None, pr_max=None, n_m
     for start in range(0, n_soft, block):
         stop = min(start + block, n_soft)
         V = X.T @ np.ascontiguousarray(A[:, start:stop])        # (N*D, b)
-        if sqrt_m is not None:
-            V /= sqrt_m[:, None]                                # back to real-space displacement
         V *= V
         p = V.reshape(N, n_dim, stop - start).sum(axis=1)       # (N, b)
         del V
@@ -627,11 +552,10 @@ def _time_left(lengths_done, seconds_done, lengths_left):
     return float(t.mean() * len(left))
 
 
-def _softness_signature(positions, masses, settings):
-    """Text that changes with the coordinates, the masses and the settings (a checkpoint is only used if it matches)."""
+def _softness_signature(positions, settings):
+    """Text that changes with the coordinates and the settings (a checkpoint is only used if it matches)."""
     h = hashlib.sha1()
     h.update(np.ascontiguousarray(positions))
-    h.update(np.ascontiguousarray(masses if masses is not None else np.zeros(0)))
     return f"softness_trajectory|{positions.shape}|{settings}|{h.hexdigest()}"
 
 
@@ -658,7 +582,7 @@ def _load_softness_checkpoint(path, signature, n_atoms):
         return None
 
 
-def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
+def softness_trajectory(trajectory, t0=0, frame_step=1,
                          n_soft_modes=None, pr_max=None, n_modes=None,
                          atom_indices=None, max_frames=None,
                          checkpoint=None, report_every=PROGRESS_REPORT_EVERY_S, checkpoint_every=CHECKPOINT_EVERY_S):
@@ -685,12 +609,12 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     t0, frame_step : see d2min_trajectory() -- identical meaning.
     n_soft_modes : int or None -- number of softest modes summed per
         window; None (default) uses ALL modes of the window.
-    n_modes, pr_max, mass_weight, atom_indices : as in soft_mode_analysis_3d().
+    n_modes, pr_max, atom_indices : as in soft_mode_analysis_3d().
     max_frames : int or None -- compute only the first max_frames frames of frame_indices (the reference is still
         the mean structure of the whole trajectory, so these fields are the same as in the full series).
     checkpoint : path of an .npz file or None. The finished windows are written there (at most every
-        `checkpoint_every` seconds, and at the end); a file made for the same coordinates, masses and settings
-        (t0, frame_step, mass_weight, n_soft_modes, pr_max, n_modes) is read back first, so a stopped run goes on after
+        `checkpoint_every` seconds, and at the end); a file made for the same coordinates and settings
+        (t0, frame_step, n_soft_modes, pr_max, n_modes) is read back first, so a stopped run goes on after
         its last checkpoint and a finished one returns at once (also for a smaller max_frames). Every window is
         computed on its own, so the numbers are the same as without a checkpoint. A file made for other data is
         ignored and overwritten.
@@ -709,12 +633,6 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
         positions = np.array([a.positions for a in trajectory])
     box = np.array([a.cell.array.diagonal() for a in trajectory])
 
-    masses = None
-    if mass_weight:
-        masses = trajectory[0].get_masses()
-        if atom_indices is not None:
-            masses = masses[atom_indices]
-
     frame_indices = list(range(t0, len(trajectory), frame_step))[:max_frames]
     n_total, n_atoms = len(frame_indices), positions.shape[1]
     if not frame_indices:
@@ -726,7 +644,7 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     if checkpoint is not None:
         os.makedirs(os.path.dirname(os.path.abspath(checkpoint)), exist_ok=True)
         # the checkpoint also fits other max_frames: windows do not depend on how many of them are asked for
-        signature = _softness_signature(positions, masses, (t0, frame_step, mass_weight, n_soft_modes, pr_max, n_modes))
+        signature = _softness_signature(positions, (t0, frame_step, n_soft_modes, pr_max, n_modes))
         saved = _load_softness_checkpoint(checkpoint, signature, n_atoms)
         if saved is not None:
             n_start = min(saved[2], n_total)
@@ -745,20 +663,16 @@ def softness_trajectory(trajectory, t0=0, frame_step=1, mass_weight=True,
     n_window_max = frame_indices[-1] - t0 + 1
     if n_window_max <= N * D:
         X = u_all[t0:frame_indices[-1] + 1].reshape(n_window_max, N * D)
-        sqrt_m = None
-        if masses is not None:
-            sqrt_m = np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)
-            X *= sqrt_m[None, :]                  # in place: u_all is not used otherwise below
         G = X @ X.T                               # every window needs a leading block of this matrix
 
         def window(t):
             w = t - t0 + 1
             return _softness_from_gram(
-                G[:w, :w], X[:w], sqrt_m, D, n_soft_modes=n_soft_modes, pr_max=pr_max, n_modes=n_modes,
+                G[:w, :w], X[:w], D, n_soft_modes=n_soft_modes, pr_max=pr_max, n_modes=n_modes,
             )
     else:
         def window(t):
-            result = modes_from_displacements(u_all[t0:t + 1], masses=masses, n_modes=n_modes)
+            result = modes_from_displacements(u_all[t0:t + 1], n_modes=n_modes)
             K = len(result["eigenvalues"])
             k_soft = K if n_soft_modes is None else n_soft_modes
             softness, _ = atom_softness_scores(

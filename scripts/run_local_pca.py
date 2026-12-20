@@ -7,7 +7,7 @@
 #      the time-averaged positions; every LOCAL_PCA_STEP-th atom is a centre) or "index" (atoms 0..n-1, 1..n, 2..n+1, ...);
 #      LOCAL_PCA_WINDOW_SIZE atoms per window
 #   2. covariance + full eigen-decomposition of every window, eigenvalues, eigenvectors,
-#      participation ratios (same mass weighting / displacement / periodic-boundary conventions
+#      participation ratios (same displacement / periodic-boundary conventions
 #      as the full-system soft-mode PCA)
 #   3. comparison with the full-system PCA: eigenvalues, eigenvectors (normalised overlaps with the
 #      global modes restricted to the window), leading eigenspaces (principal angles)
@@ -73,15 +73,14 @@ if __name__ == "__main__":
     print(f"Loaded {len(trajectory)} frames, {len(trajectory[0])} atoms.")
 
     # Same displacement matrix as the soft-mode analysis: unwrapped, from the time-averaged
-    # structure; the mass weighting is applied inside the PCA.
+    # structure.
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     positions = unwrap_positions(np.array([a.positions for a in trajectory]), box)
     u, mean_pos = compute_displacements(positions)
-    masses = trajectory[0].get_masses()
 
     # Effective number of independent frames, only used to print the white-noise range with T_eff
     # (pooled over all coordinates; see run_pca_convergence.py for the per-mode values).
-    t_eff = _effective_frames(_flat(u, masses))
+    t_eff = _effective_frames(_flat(u))
 
     print("\n=== Local (moving-window) PCA ===")
     if LOCAL_PCA_WINDOW_MODE == "neighborhood":
@@ -89,7 +88,7 @@ if __name__ == "__main__":
         if off_diagonal > 1e-6:
             raise SystemExit("neighbourhood windows need an orthorhombic cell (the periodic neighbour search uses the edge lengths)")
     res = local_pca_analysis(
-        u, masses, window_size=LOCAL_PCA_WINDOW_SIZE, step=LOCAL_PCA_STEP,
+        u, window_size=LOCAL_PCA_WINDOW_SIZE, step=LOCAL_PCA_STEP,
         window_mode=LOCAL_PCA_WINDOW_MODE, mean_positions=mean_pos, box=box[0],
         n_global_modes=LOCAL_PCA_N_GLOBAL_MODES, subspace_dims=None,
         subspace_dims_fraction=LOCAL_PCA_SUBSPACE_DIMS_FRACTION, subspace_dims_max=LOCAL_PCA_SUBSPACE_DIMS_MAX,
@@ -131,7 +130,7 @@ if __name__ == "__main__":
         from cutoffs import CUTOFF_DICT
         symbols = np.array(trajectory[0].get_chemical_symbols())
         cutoff = {(chemical_symbols[a], chemical_symbols[b]): r for (a, b), r in CUTOFF_DICT.items()}
-        inv = investigate_dip_modes(res, u, masses, symbols, mean_pos, box[0], cutoff,
+        inv = investigate_dip_modes(res, u, symbols, mean_pos, box[0], cutoff,
                                     max_modes=LOCAL_PCA_DIP_MAX_MODES, quantiles=LOCAL_PCA_DIP_QUANTILES,
                                     top_atoms=LOCAL_PCA_DIP_TOP_ATOMS)
         print_dip_investigation(inv)
@@ -143,7 +142,7 @@ if __name__ == "__main__":
 
         # softest / strongest modes of the participating atoms of the first and the deepest dip
         os.makedirs(os.path.join(OUTPUT_DIR, "local_pca_dip_atoms"), exist_ok=True)
-        for name, diag in dip_atom_diagnostics(res, u, masses, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
+        for name, diag in dip_atom_diagnostics(res, u, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
                                                n_modes=LOCAL_PCA_DIP_ATOM_N_MODES):
             plot_mode_amplitude_grid(diag, save_path=os.path.join(OUTPUT_DIR, "local_pca_dip_atoms", f"{name}.png"))
 
@@ -152,7 +151,7 @@ if __name__ == "__main__":
         if soft_mode is None:
             print(f"  no dip below local mode {LOCAL_PCA_SOFT_DIP_MAX_MODE}: no low-participation window page")
         else:
-            diag = low_window_page(res, u, masses, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
+            diag = low_window_page(res, u, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
                                    n_panels=LOCAL_PCA_LOW_WINDOWS_COLS * LOCAL_PCA_LOW_WINDOWS_ROWS,
                                    delta_bic_threshold=TLS_DELTA_BIC_THRESHOLD, separation_threshold=TLS_SEPARATION_THRESHOLD,
                                    min_weight_fraction=TLS_MIN_WEIGHT_FRACTION, min_switches=TLS_MIN_SWITCHES)
@@ -174,7 +173,7 @@ if __name__ == "__main__":
     # (analysis/soft_modes/softness_holes_defects.py): holes = FFT peaks redetected on every frame, defects =
     # counted anew on every frame (graph with the fixed g(r) cutoff).
     print("\n=== Local-PCA softness vs. holes (FFT) and defects (per frame) ===")
-    softness_local, n_windows_per_atom = local_softness_trajectory(u, masses, res["windows"])
+    softness_local, n_windows_per_atom = local_softness_trajectory(u, res["windows"])
     print(f"  windows containing an atom: min {n_windows_per_atom.min()}, "
           f"median {np.median(n_windows_per_atom):.0f}, max {n_windows_per_atom.max()}")
 

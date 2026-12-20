@@ -94,7 +94,7 @@ if __name__ == "__main__":
         save_path=os.path.join(OUTPUT_DIR, "participation_spectrum_3d.png"),
     )
     # n_part = PR*N of EVERY full-system mode (T-1) against mode index, with the shifted-column null
-    # (same displacement matrix and mass weighting as soft_mode_analysis_3d)
+    # (same displacement matrix as soft_mode_analysis_3d)
     from analysis.soft_modes.modes import participation_spectrum
     from config import PCA_PARTICIPATION_N_NULL
     from utils import unwrap_positions, compute_displacements
@@ -102,7 +102,7 @@ if __name__ == "__main__":
     _pos_full = unwrap_positions(np.array([a.positions for a in trajectory]),
                                  np.array([a.cell.array.diagonal() for a in trajectory]))
     _u_full, _ = compute_displacements(_pos_full)
-    gp = participation_spectrum(_u_full, trajectory[0].get_masses(), n_null=PCA_PARTICIPATION_N_NULL)
+    gp = participation_spectrum(_u_full, n_null=PCA_PARTICIPATION_N_NULL)
     # deepest dip of that curve: marked in it, its mode amplitudes, and the curve zoomed in around it
     dip = global_participation_dip(
         gp["n_participating"], PCA_PARTICIPATION_DIP_PROMINENCE, PCA_PARTICIPATION_DIP_REL_HEIGHT,

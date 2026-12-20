@@ -16,15 +16,12 @@
 # ------------------------------------------------------------
 #   u[t,i,d]   displacement of atom i from its TIME-AVERAGED position over all T frames,
 #              after unwrap_positions() (periodic boundaries); utils.compute_displacements().
-#   X[t,(i,d)] = sqrt(m_i) u[t,i,d]        mass-weighted (masses=None: no weighting)
+#   X[t,(i,d)] = u[t,i,d]
 #   C = X^T X / T = sum_m lambda_m v_m v_m^T          full system, (P x P), |v_m| = 1
-# Large eigenvalue = soft mode. Eigenvectors in this file are unit vectors in the
-# MASS-WEIGHTED space, the space in which C is a covariance matrix and its eigenvectors are
-# orthonormal (needed for projection matrices and principal angles). modes.py returns
-# eigenvectors divided by sqrt(m) and re-normalised ("real space"); the two differ by the
-# diagonal rescaling 1/sqrt(m) (Zr/Cu: sqrt(91.2/63.5) = 1.20). Participation ratios are
-# computed from the REAL-space vectors exactly as modes.participation_ratios() does, so
-# they are directly comparable with the existing ones.
+# Large eigenvalue = soft mode. Eigenvectors in this file are unit vectors, the space in which
+# C is a covariance matrix and its eigenvectors are orthonormal (needed for projection
+# matrices and principal angles). Participation ratios are computed exactly as
+# modes.participation_ratios() does, so they are directly comparable with the existing ones.
 #
 # WINDOWS. A window w is a set S_w of n atoms (K = n*D coordinates). Two ways to define them
 # (window_mode of local_pca_analysis, LOCAL_PCA_WINDOW_MODE in config.py):
@@ -70,7 +67,7 @@
 # ------------------------------------------------------------
 # EXACT RELATIONS BETWEEN LOCAL AND GLOBAL PCA
 # ------------------------------------------------------------
-# Same frames, same mean, same mass weights  =>  C_w is a PRINCIPAL SUBMATRIX of C:
+# Same frames, same mean  =>  C_w is a PRINCIPAL SUBMATRIX of C:
 #     C_w = E_w^T C E_w     (E_w selects the K coordinates of the window).
 # Consequences (all verified numerically in scripts/test_pca_temporal_and_local.py):
 #  (1) Cauchy interlacing:  lambda^w_n <= lambda_n   for every n (n-th largest of each).
@@ -403,7 +400,7 @@ def _check_centred(X):
                       "with reference=None gives the convention of the existing PCA).")
 
 
-def local_pca(u, masses=None, windows=None, window_size=15, step=1,
+def local_pca(u, windows=None, window_size=15, step=1,
               store_eigenvectors=True, chunk=64, position=None):
     """
     Covariance matrix and FULL eigen-decomposition of every window (see the file header).
@@ -411,7 +408,6 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
     Parameters
     ----------
     u : (T, N, D) centred displacements (the array given to modes_from_displacements()).
-    masses : (N,) or None (mass weighting exactly as modes_from_displacements()).
     windows : (n_windows, n) atom indices, or None for index_windows(N, window_size, step).
     store_eigenvectors : keep the (n_windows, K, K) eigenvector array (K = n*D; 109 MB for
         6736 windows of 15 atoms in float64).
@@ -421,9 +417,9 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
 
     Returns dict:
       windows (n_win, n), columns (n_win, K), position (n_win,)   mean atom index of the window (or `position`)
-      eigenvalues (n_win, K)           descending, softest first; amu*A^2 (A^2 if masses=None)
-      eigenvectors_mw (n_win, K, K)    columns = modes, unit, MASS-WEIGHTED space (optional)
-      participation (n_win, K)         PR = 1 / (n sum_i p_i^2), real-space vectors, as modes.py
+      eigenvalues (n_win, K)           descending, softest first; A^2
+      eigenvectors (n_win, K, K)       columns = modes, unit (optional)
+      participation (n_win, K)         PR = 1 / (n sum_i p_i^2), as modes.py
       n_participating (n_win, K)       PR * n = effective number of atoms
       total_variance (n_win,)          trace C_w
       n_resolved                       min(K, T-1): modes beyond it have zero eigenvalue (rank)
@@ -444,7 +440,6 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
         warnings.warn(f"a window has {K} coordinates but the {T} frames give rank <= {T - 1}: "
                       f"modes {T - 1}.. have zero eigenvalue and arbitrary eigenvectors.")
     cols = window_columns(windows, D)
-    sqrt_m = np.ones(N * D) if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
 
     eig = np.empty((n_win, K))
     pr = np.empty((n_win, K))
@@ -452,16 +447,13 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
     for s in range(0, n_win, chunk):
         c = cols[s:s + chunk]
         Xw = flat[:, c]                                           # (T, c, K), a copy
-        Xw *= sqrt_m[c][None]                                     # mass weighted in place
         Xw = np.moveaxis(Xw, 1, 0)                                # (c, T, K)
         C = np.matmul(Xw.transpose(0, 2, 1), Xw) / T              # (c, K, K)
         lam, V = np.linalg.eigh(0.5 * (C + C.transpose(0, 2, 1)))
         lam, V = lam[:, ::-1], V[:, :, ::-1]                      # descending
         eig[s:s + chunk] = lam
-        # participation ratio on the real-space vectors (modes.py convention)
-        Vr = V / sqrt_m[c][:, :, None]
-        Vr = Vr / np.linalg.norm(Vr, axis=1, keepdims=True)
-        p = (Vr.reshape(len(c), n, D, K) ** 2).sum(axis=2)        # (c, n, K), sums to 1 over atoms
+        # participation ratio of the unit vectors (modes.py convention)
+        p = (V.reshape(len(c), n, D, K) ** 2).sum(axis=2)         # (c, n, K), sums to 1 over atoms
         pr[s:s + chunk] = 1.0 / (n * (p ** 2).sum(axis=1))
         if store_eigenvectors:
             V_all[s:s + chunk] = V
@@ -475,7 +467,7 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
         "n_frames": T, "n_atoms_window": n, "n_dim": D, "n_coords": K,
     }
     if store_eigenvectors:
-        out["eigenvectors_mw"] = V_all
+        out["eigenvectors"] = V_all
     return out
 
 
@@ -483,14 +475,14 @@ def local_pca(u, masses=None, windows=None, window_size=15, step=1,
 # Full-system reference
 # ------------------------------------------------------------
 
-def _pca_gram(flat, w, k, block=1024):
+def _pca_gram(flat, k, block=1024):
     """
-    pca_reliability._pca() of X = flat * w (T < P) from the eigen-decomposition of X X^T (T, T): all eigenvalues
+    pca_reliability._pca() of X = flat (T < P) from the eigen-decomposition of X X^T (T, T): all eigenvalues
     (S^2 / T) and the top-k eigenvectors (P, k; sign arbitrary, as in the SVD). X is only formed block by block.
     """
     T, P = flat.shape
     def columns(s):
-        return flat[:, s:s + block] if w is None else flat[:, s:s + block] * w[s:s + block]
+        return flat[:, s:s + block]
     G = np.zeros((T, T))
     for s in range(0, P, block):
         X = columns(s)
@@ -506,30 +498,24 @@ def _pca_gram(flat, w, k, block=1024):
     return mu / T, V
 
 
-def global_reference(u, masses=None, n_modes=20, overwrite_u=False):
+def global_reference(u, n_modes=20):
     """
-    Full-system PCA in the same convention (that of the SVD of X; identical to modes_from_displacements()
-    up to the 1/sqrt(m) rescaling of the eigenvectors). With fewer frames than coordinates it is computed
-    from X X^T (_pca_gram), which needs far less memory than the SVD of X.
+    Full-system PCA in the same convention (that of the SVD of X; identical to modes_from_displacements()).
+    With fewer frames than coordinates it is computed from X X^T (_pca_gram), which needs far less memory
+    than the SVD of X.
 
-    Returns dict: eigenvalues (T-1,) all non-zero ones; eigenvectors (P, n_modes) unit vectors
-    in the mass-weighted space; participation (n_modes,) of the real-space vectors (PR over all N
-    atoms, modes.participation_ratios); n_participating = PR * N; n_atoms, n_dim, n_frames.
-    overwrite_u: u is not needed afterwards: with T >= N*D (SVD of X) the weighting is done in place in u
-    (saves a copy of the (T, N*D) matrix).
+    Returns dict: eigenvalues (T-1,) all non-zero ones; eigenvectors (P, n_modes) unit vectors;
+    participation (n_modes,) (PR over all N atoms, modes.participation_ratios); n_participating = PR * N;
+    n_atoms, n_dim, n_frames.
     """
     u = np.asarray(u, dtype=float)
     T, N, D = u.shape
     k = max(1, min(n_modes, T - 1))
     if T < N * D:                                       # fewer frames than coordinates: via the (T, T) Gram matrix
-        w = None if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
-        lam, V = _pca_gram(u.reshape(T, N * D), w, k)
+        lam, V = _pca_gram(u.reshape(T, N * D), k)
     else:
-        lam, V = _pca(_flat(u, masses, overwrite_u=overwrite_u), k)
-    sqrt_m = np.ones(N * D) if masses is None else np.repeat(np.sqrt(np.asarray(masses, float)), D)
-    Vr = V / sqrt_m[:, None]
-    Vr = Vr / np.linalg.norm(Vr, axis=0, keepdims=True)
-    pr = participation_ratios(Vr.reshape(N, D, k))
+        lam, V = _pca(_flat(u), k)
+    pr = participation_ratios(V.reshape(N, D, k))
     return {"eigenvalues": np.maximum(lam[:T - 1], 0.0), "eigenvectors": V, "participation": pr,
             "n_participating": pr * N, "n_atoms": N, "n_dim": D, "n_frames": T}
 
@@ -568,9 +554,9 @@ def compare_local_to_global(local, glob, subspace_dims=(1, 3, 5, 10), n_compare_
       subspace_cos (list of (n_win, M) arrays)  cosines of the principal angles
       capture_ratio (n_win, Md)
     """
-    if "eigenvectors_mw" not in local:
+    if "eigenvectors" not in local:
         raise ValueError("compare_local_to_global needs local_pca(..., store_eigenvectors=True)")
-    V, lam, cols = local["eigenvectors_mw"], local["eigenvalues"], local["columns"]
+    V, lam, cols = local["eigenvectors"], local["eigenvalues"], local["columns"]
     n_win, K, _ = V.shape
     Vg, lam_g = glob["eigenvectors"], glob["eigenvalues"]
     Kg = Vg.shape[1]
@@ -775,7 +761,7 @@ def overlap_consistency(local, offsets=(1, 2, 4, 7, 10), n_modes=10, subspace_di
       common_atoms (n-1,), window_size n         1..n-1: the possible numbers of shared atoms (n = identical windows,
                                                   nothing to compare); summary() pools the pairs by this number
     """
-    V, windows, D = local["eigenvectors_mw"], local["windows"], local["n_dim"]
+    V, windows, D = local["eigenvectors"], local["windows"], local["n_dim"]
     n_win, K, _ = V.shape
     nm = min(n_modes, K)
     dims = np.array([m for m in subspace_dims if 1 <= m <= K], dtype=int)
@@ -830,7 +816,7 @@ def track_modes(local, n_modes=10, threshold=0.8, min_weight=0.5, partners=None,
     max_rank nearest windows in which it is found again (neighbourhood windows: not consecutive, not a
     chain; "kind" says which); kind ("chain" / "neighbours"), max_rank (None for chains), threshold, min_weight.
     """
-    V, windows, D = local["eigenvectors_mw"], local["windows"], local["n_dim"]
+    V, windows, D = local["eigenvectors"], local["windows"], local["n_dim"]
     n_win, K, _ = V.shape
     if partners is not None:
         R = partners.shape[1] if max_rank is None else min(int(max_rank), partners.shape[1])
@@ -1022,17 +1008,17 @@ def null_band_diagnostics(res, rel_visible=0.01):
 def save_local_pca(res, path, eigenvectors_dtype=np.float32):
     """
     Write the result of local_pca_analysis() to a compressed .npz (nested keys joined with "/", as
-    pca_convergence.save_results). The window eigenvectors (mass-weighted unit vectors) are cast to
+    pca_convergence.save_results). The window eigenvectors (unit vectors) are cast to
     `eigenvectors_dtype` (float32 halves the file; None drops them).
     """
     from analysis.soft_modes.pca_convergence import save_results
     out = dict(res)
     loc = dict(res["local"])
-    if "eigenvectors_mw" in loc:
+    if "eigenvectors" in loc:
         if eigenvectors_dtype is None:
-            del loc["eigenvectors_mw"]
+            del loc["eigenvectors"]
         else:
-            loc["eigenvectors_mw"] = loc["eigenvectors_mw"].astype(eigenvectors_dtype)
+            loc["eigenvectors"] = loc["eigenvectors"].astype(eigenvectors_dtype)
     out["local"] = loc
     out["comparison"] = {k: v for k, v in res["comparison"].items() if k != "subspace_cos"}
     big = ("matched_overlap", "weight", "subspace_overlap", "subspace_overlap_all", "index_overlap")
@@ -1145,11 +1131,10 @@ def detect_participation_dips(curve, prominence=0.3, rel_height=0.5, search=None
 # Driver
 # ------------------------------------------------------------
 
-def _analyze(u, masses, windows, cfg, partners=None, position=None, local=None, overwrite_u=False):
-    # overwrite_u: u is not needed by the caller afterwards (the null data sets), the global PCA may weight it in place
+def _analyze(u, windows, cfg, partners=None, position=None, local=None):
     if local is None:
-        local = local_pca(u, masses, windows=windows, store_eigenvectors=True, position=position)
-    glob = global_reference(u, masses, cfg["n_global_modes"], overwrite_u=overwrite_u)
+        local = local_pca(u, windows=windows, store_eigenvectors=True, position=position)
+    glob = global_reference(u, cfg["n_global_modes"])
     comp = compare_local_to_global(local, glob, cfg["subspace_dims"], cfg["n_compare_modes"])
     cons = overlap_consistency(local, cfg["consistency_offsets"], cfg["n_consistency_modes"],
                                cfg["subspace_dims"], partners=partners)
@@ -1158,7 +1143,7 @@ def _analyze(u, masses, windows, cfg, partners=None, position=None, local=None, 
     return local, glob, comp, cons, trk
 
 
-def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
+def local_pca_analysis(u, window_size=15, step=1, windows=None,
                        window_mode="index", mean_positions=None, box=None, partners=None,
                        n_global_modes=20, subspace_dims=(1, 3, 5, 10), n_compare_modes=10,
                        consistency_offsets=(1, 2, 4, 7, 10), n_consistency_modes=None,
@@ -1172,7 +1157,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
 
     Parameters
     ----------
-    u, masses : as in local_pca().
+    u : as in local_pca().
     window_size, step : atoms per window (15) and shift of the window / spacing of the centre atoms (1).
     window_mode : "index" (atoms s..s+n-1; default of this function) or "neighborhood" (centre atom + its
         n - 1 nearest neighbours; needs mean_positions (N, D) = time-averaged positions, the second return
@@ -1202,7 +1187,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         only used to report the Marchenko-Pastur range for context.
     n_null, null_quantile, seed : number of shifted-column null runs of the whole analysis and the
         quantile stored (0 = none). The null re-runs everything: about as long as the analysis, each.
-    keep_eigenvectors : keep local["eigenvectors_mw"] in the result.
+    keep_eigenvectors : keep local["eigenvectors"] in the result.
     dip_prominence, dip_rel_height, dip_search : detect_participation_dips() on the median n_part curve of the
         windows (None: no detection). The detected modes are then always included in the comparison with the
         global modes, the consistency analysis and the tracking, also beyond n_compare_modes /
@@ -1260,7 +1245,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         prof_info = (offs, prof)
 
     K = windows.shape[1] * D
-    local = local_pca(u, masses, windows=windows, store_eigenvectors=True, position=position)
+    local = local_pca(u, windows=windows, store_eigenvectors=True, position=position)
     dips = None
     if dip_prominence is not None:
         dips = detect_participation_dips(np.median(local["n_participating"], axis=0), dip_prominence,
@@ -1272,7 +1257,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
     cfg["n_compare_modes"] = min(cfg["n_compare_modes"], K)
     cfg["n_consistency_modes"] = min(cfg["n_consistency_modes"], K)
 
-    local, glob, comp, cons, trk = _analyze(u, masses, windows, cfg, partners, position, local=local)
+    local, glob, comp, cons, trk = _analyze(u, windows, cfg, partners, position, local=local)
     summary = summarize(local, comp, cons, trk, min_shared_weight)
     summary_median = summarize_median(local, comp)
 
@@ -1287,7 +1272,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         local = comp = cons = trk = None
         for _ in range(n_null):
             un = _shift_columns(flat, rng).reshape(T, N, D)
-            lo, _, co, cs, tr = _analyze(un, masses, windows, cfg, partners, position, overwrite_u=True)
+            lo, _, co, cs, tr = _analyze(un, windows, cfg, partners, position)
             sums.append(summarize(lo, co, cs, tr, min_shared_weight))
             meds.append(summarize_median(lo, co))
             del un, lo, co, cs, tr          # nothing of this run is kept: free it before the next one is made
@@ -1300,7 +1285,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
         parked.close()
 
     if not keep_eigenvectors:
-        local = {k: v for k, v in local.items() if k != "eigenvectors_mw"}
+        local = {k: v for k, v in local.items() if k != "eigenvectors"}
     stats = {"n_frames": T, "n_coords": K, "coords_per_frame": K / T,
              "mp_edges": marchenko_pastur_edges(K, T),
              "mp_edges_teff": None if t_eff is None else marchenko_pastur_edges(K, t_eff),
@@ -1314,8 +1299,7 @@ def local_pca_analysis(u, masses=None, window_size=15, step=1, windows=None,
     return {"windows": windows, "position": local["position"], "windows_info": info, "local": local,
             "global": glob, "comparison": comp, "consistency": cons, "tracking": trk, "summary": summary,
             "summary_median": summary_median, "dips": dips, "null": null, "statistics": stats,
-            "params": dict(cfg, window_size=windows.shape[1], step=step, seed=seed, window_mode=mode,
-                           mass_weighted=masses is not None)}
+            "params": dict(cfg, window_size=windows.shape[1], step=step, seed=seed, window_mode=mode)}
 
 
 def print_local_pca(res):

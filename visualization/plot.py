@@ -1195,7 +1195,7 @@ def plot_d2min_by_soft_neighbours(n_soft_neighbours, soft_mask, values, null=Non
     print(f"Saved: {save_path}")
 
 def plot_mode_amplitude_grid(diag, ncols=4, bins=None, show_time_series=True,
-                             amplitude_unit="√amu·Å", save_path=None, dpi=150):
+                             amplitude_unit="Å", save_path=None, dpi=150):
     """
     P(a_n) and a_n(t), one panel per mode (or per quantity).
     `diag` = analysis.soft_modes.tls.mode_amplitude_diagnostics(...)
@@ -1224,8 +1224,7 @@ def plot_mode_amplitude_grid(diag, ncols=4, bins=None, show_time_series=True,
     If diag has "labels" / "units" / "title" (candidate_diagnostics), they
     replace the default mode title, the unit and the figure title.
 
-    amplitude_unit : unit of sigma_n for the title when diag has no "units":
-        "√amu·Å" if the modes were mass-weighted (the default pipeline), "Å" otherwise.
+    amplitude_unit : unit of sigma_n for the title when diag has no "units".
     """
     if save_path is None:
         save_path = os.path.join(OUTPUT_DIR, "mode_amplitude_distributions.png")
@@ -1367,7 +1366,7 @@ def plot_degree_by_element(graphs, max_frames=10,
     return deg_by_element
 
 
-def plot_pca_reliability(res, eigenvalue_unit="amu·Å²", save_path=None):
+def plot_pca_reliability(res, eigenvalue_unit="Å²", save_path=None):
     """
     Left: eigenvalues of the displacement covariance matrix (the PCA spectrum),
     and how much of them is still there in frames that were not used to find the modes.
@@ -1377,7 +1376,7 @@ def plot_pca_reliability(res, eigenvalue_unit="amu·Å²", save_path=None):
     Left panel (log scale)
       x axis      mode index n (0 = softest = largest eigenvalue)
       y axis      eigenvalue lambda_n = variance of the amplitude a_n(t);
-                  unit: amu·Å² if the displacements were mass-weighted, else Å²
+                  unit: Å²
       black       all frames (the eigenvalues the pipeline uses)
       grey        half of the frames: the eigenvalues of the PCA done on one half
       red         the variance along those same modes in the OTHER half
@@ -1950,7 +1949,7 @@ def _legend_on_top(ax, ncol=2, fontsize=7, handles=None):
     ax.legend(h, l, loc="upper center", ncol=ncol, fontsize=fontsize, framealpha=0.9)
 
 
-def plot_local_pca_spectra(res, eigenvalue_unit="amu·Å²", save_path=None):
+def plot_local_pca_spectra(res, eigenvalue_unit="Å²", save_path=None):
     """
     Local eigenvalue spectra of all windows. `res` = local_pca.local_pca_analysis(...). The heat maps (top) list the
     windows in a spatial order for neighbourhood windows (Hilbert curve through the centre positions, _window_axis),
@@ -2442,7 +2441,7 @@ _ELEMENT_COLORS = {"Zr": "#2a78d6", "Cu": "#eb6834"}
 
 def plot_dip_eigenvectors(inv, save_path=None):
     """
-    Real-space eigenvectors (mass weighting undone) of the dip modes in the representative windows.
+    Eigenvectors of the dip modes in the representative windows.
     `inv` = local_pca_dips.investigate_dip_modes(...). Rows: detected mode; columns: window with low / median /
     high n_part of that mode.
 
@@ -2657,3 +2656,101 @@ def plot_softness_defect_comparison(stats, save_path=None, title="Softness by de
     print(f"Saved: {save_path}")
 
     return fig, ax
+
+
+# =============================================================
+# scripts/analyze_mass_dependence.py -- numerical checks of the mass-dependence argument
+# (the numbers are computed in the script; these functions only draw them)
+# =============================================================
+
+def plot_mass_element_quantities(rows, ratio=None, ratio_label=None, save_path=None):
+    """
+    Sections 1/2 of the script: per-element mean quantities, one panel per quantity, one bar per element.
+
+    rows        : {element: {quantity name: value}}; every element has the same quantities (the panels).
+    ratio       : {quantity name: value} of the ratio row of the printed table (e.g. light / heavy element);
+                  written under the panel titles (None: no ratio).
+    ratio_label : name of that ratio, e.g. "Cu/Zr".
+    """
+    species = list(rows)
+    names = list(next(iter(rows.values())))
+    colors = {sp: _ELEMENT_COLORS.get(sp, _SERIES[i % len(_SERIES)]) for i, sp in enumerate(species)}
+    x = np.arange(len(species))
+    fig, axes = plt.subplots(1, len(names), figsize=(2.6 * len(names), 3.6))
+    for ax, name in zip(np.atleast_1d(axes), names):
+        ax.bar(x, [rows[sp][name] for sp in species], width=0.7, color=[colors[sp] for sp in species])
+        ax.set_xticks(x)
+        ax.set_xticklabels(species)
+        ax.set_title(name if ratio is None else f"{name}\n{ratio_label} = {ratio[name]:.2f}", fontsize=9)
+        _style(ax)
+    _save(fig, save_path, "mass_dependence_element_quantities.png")
+
+
+def plot_msd_ratio_vs_window(n_frames, msd_ratio, light, heavy, mass_ratio, save_path=None):
+    """
+    Section 3 of the script: MSD ratio light/heavy element against the number of frames used (the first n_frames
+    frames), with the mass ratio m_heavy / m_light.
+
+    n_frames  : (n,) ascending window lengths;  msd_ratio : (n,) <|u|^2>_light / <|u|^2>_heavy for each of them.
+    """
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    ax.plot(n_frames, msd_ratio, "o-", color=_SERIES[0], label=f"MSD ratio {light}/{heavy}")
+    ax.axhline(mass_ratio, color="0.4", ls="--", lw=1, label=f"$m_{{{heavy}}}$/$m_{{{light}}}$ = {mass_ratio:.2f}")
+    ax.set_xlabel("window length (first N frames)")
+    ax.set_ylabel(f"MSD ratio {light}/{heavy}")
+    ax.legend()
+    _style(ax)
+    _save(fig, save_path, "mass_dependence_msd_ratio_vs_window.png")
+
+
+def plot_soft_mode_variance_share(eigenvalues, marks=(5, 20), save_path=None):
+    """
+    Section 4 of the script: cumulative share of the eigenvalue sum carried by the softest modes.
+
+    eigenvalues : (K,) descending eigenvalues of the K modes that were computed (the sum runs over these K).
+    marks       : numbers of softest modes whose cumulative share is marked (and named in the legend).
+    """
+    lam = np.asarray(eigenvalues, dtype=float)
+    share = np.cumsum(lam) / lam.sum()
+    n = np.arange(1, len(lam) + 1)
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    ax.plot(n, share, color=_SERIES[0], lw=1.5, label="cumulative share")
+    for k, color in zip([k for k in marks if k <= len(lam)], _SERIES[1:]):
+        ax.plot(k, share[k - 1], "o", color=color, label=f"top {k} modes: {share[k - 1]:.2f}")
+    ax.set_xlim(1, len(lam))
+    ax.set_ylim(0, 1.02)
+    ax.set_xlabel("number of softest modes")
+    ax.set_ylabel("share of the eigenvalue sum")
+    ax.set_title(f"eigenvalue sum over the {len(lam)} softest modes", fontsize=9)
+    ax.legend(loc="lower right")
+    _style(ax)
+    _save(fig, save_path, "mass_dependence_soft_mode_variance.png")
+
+
+def plot_d2min_decomposition(rows, save_path=None):
+    """
+    Section 5 of the script: D^2_min of the last frame = thermal baseline + edge effect + excess, per element
+    (left), and D^2_min per neighbour (right).
+
+    rows : {element: {"D2min", "baseline", "edge", "excess", "D2min/CN [1e-2]": value}} (A^2), as printed.
+    """
+    species = list(rows)
+    parts = [("D2min", "$D^2_{min}$"), ("baseline", "thermal baseline"), ("edge", "edge effect"), ("excess", "excess")]
+    colors = {sp: _ELEMENT_COLORS.get(sp, _SERIES[i % len(_SERIES)]) for i, sp in enumerate(species)}
+    x = np.arange(len(species))
+    w = 0.8 / len(parts)
+    fig, (ax, ax_cn) = plt.subplots(1, 2, figsize=(9, 4), gridspec_kw={"width_ratios": [2.2, 1]})
+    for k, (key, label) in enumerate(parts):
+        ax.bar(x + (k - (len(parts) - 1) / 2) * w, [rows[sp][key] for sp in species], width=w,
+               color=_SERIES[k], label=label)
+    ax.set_xticks(x)
+    ax.set_xticklabels(species)
+    ax.set_ylabel("Å²")
+    ax.legend(ncol=len(parts), loc="lower center", bbox_to_anchor=(0.5, 1.0), frameon=False)   # above the bars
+    _style(ax)
+    ax_cn.bar(x, [rows[sp]["D2min/CN [1e-2]"] for sp in species], width=0.7, color=[colors[sp] for sp in species])
+    ax_cn.set_xticks(x)
+    ax_cn.set_xticklabels(species)
+    ax_cn.set_ylabel("$D^2_{min}$ / CN  [$10^{-2}$ Å²]")
+    _style(ax_cn)
+    _save(fig, save_path, "mass_dependence_d2min_decomposition.png")

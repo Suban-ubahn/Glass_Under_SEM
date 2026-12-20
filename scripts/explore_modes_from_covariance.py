@@ -13,11 +13,7 @@
 #
 # Run from the repo root: python scripts/test_modes_from_covariance.py
 #
-# Caught a real bug: an earlier version of modes_from_covariance's
-# mass-weighting divided by sqrt(mass) where it should have
-# multiplied (see the fix note in analysis/soft_modes/modes.py's
-# modes_from_covariance docstring) -- this script is what caught it,
-# and is worth re-running after any future change to either function.
+# Worth re-running after any future change to either function.
 # =============================================================
 
 import numpy as np
@@ -31,7 +27,7 @@ from analysis.soft_modes.modes import (
 )
 
 
-def compare_on_subset(positions_3d, masses, atom_idx, label, n_check=50):
+def compare_on_subset(positions_3d, atom_idx, label, n_check=50):
     """
     Run both code paths on the same subset of atoms and compare.
 
@@ -48,23 +44,21 @@ def compare_on_subset(positions_3d, masses, atom_idx, label, n_check=50):
         comfortably inside n_check's margin.
     """
     pos = positions_3d[:, atom_idx, :]
-    m = masses[atom_idx]
     u, _ = compute_displacements(pos)   # default: mean-referenced
     T, N, D = u.shape
 
     import time
     t0 = time.time()
-    result_svd = modes_from_displacements(u, masses=m, n_modes=None)
+    result_svd = modes_from_displacements(u, n_modes=None)
     t_svd = time.time() - t0
 
-    # Build the RAW (NOT mass-weighted) covariance -- modes_from_covariance
-    # does its own mass-weighting internally, same contract CAVIAR's own
-    # Green's tensor (Eq. 2) follows (an unweighted second moment).
-    flat_raw = u.reshape(T, N * D)
-    C_raw = (flat_raw.T @ flat_raw) / T
+    # The covariance matrix: an unweighted second moment, like CAVIAR's own
+    # Green's tensor (Eq. 2).
+    flat = u.reshape(T, N * D)
+    C = (flat.T @ flat) / T
 
     t0 = time.time()
-    result_eigh = modes_from_covariance(C_raw, n_atoms=N, n_dim=D, masses=m, n_modes=None)
+    result_eigh = modes_from_covariance(C, n_atoms=N, n_dim=D, n_modes=None)
     t_eigh = time.time() - t0
 
     K = min(n_check, len(result_svd["eigenvalues"]))
@@ -107,7 +101,6 @@ if __name__ == "__main__":
     positions_3d = np.array([a.positions for a in trajectory])
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     positions_3d = unwrap_positions(positions_3d, box)
-    masses_all = trajectory[0].get_masses()
 
     # modes_from_covariance's realistic use case: a small, local
     # problem (one z-slice here, ~660-700 atoms; a real CAVIAR Green's
@@ -115,7 +108,7 @@ if __name__ == "__main__":
     mean_pos = positions_3d.mean(axis=0)
     slice_idx, _ = assign_z_slices(mean_pos[:, 2], n_slices=10)
     slice0_idx = np.where(slice_idx == 0)[0]
-    compare_on_subset(positions_3d, masses_all, slice0_idx, "one z-slice")
+    compare_on_subset(positions_3d, slice0_idx, "one z-slice")
 
     # A much smaller, genuinely CAVIAR-Green's-tensor-sized problem:
     # one atom's local neighborhood (itself + its bonded shell).
@@ -124,7 +117,7 @@ if __name__ == "__main__":
     i_idx, j_idx, _ = neighbor_list("ijS", trajectory[0], CUTOFF_DICT)
     center_atom = 0
     neighborhood = np.unique(np.concatenate([[center_atom], j_idx[i_idx == center_atom]]))
-    compare_on_subset(positions_3d, masses_all, neighborhood,
+    compare_on_subset(positions_3d, neighborhood,
                        f"local neighborhood around atom {center_atom}")
 
     # NOT run here: the full 6750-atom system (D=20250). Forming the

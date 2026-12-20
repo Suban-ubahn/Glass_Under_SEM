@@ -23,7 +23,6 @@ def animate_softness_3d(
     trajectory,
     t0=0,
     frame_step=1,
-    mass_weight=True,
     n_soft_modes=N_SOFT_MODES,
     pr_max=SOFT_MODE_PR_MAX,
     min_frames=5,
@@ -63,7 +62,7 @@ def animate_softness_3d(
     print("Creating softness 3D animation")
 
     softness_series, _, frame_indices = softness_trajectory(
-        trajectory, t0=t0, frame_step=frame_step, mass_weight=mass_weight,
+        trajectory, t0=t0, frame_step=frame_step,
         n_soft_modes=n_soft_modes, pr_max=pr_max, min_frames=min_frames,
         max_frames=animation_max_frames(),
     )
@@ -185,7 +184,7 @@ def animate_distribution_by_element(series, frame_indices, elements, xlabel,
 
 
 def animate_d2min_softness_side_by_side(
-    trajectory, cutoff=CUTOFF_DICT, t0=0, frame_step=1, mass_weight=True,
+    trajectory, cutoff=CUTOFF_DICT, t0=0, frame_step=1,
     n_soft_modes=None, pr_max=None, elements=None,
     d2min_series=None, softness_series=None, bins=40, save_path=None,
     elev=20, azim=45, show_distributions=True, fps=None,
@@ -227,7 +226,7 @@ def animate_d2min_softness_side_by_side(
         frame_indices = np.arange(t0, t0 + len(d2min_series) * frame_step, frame_step)
     if softness_series is None:
         softness_series, _, _ = softness_trajectory(
-            trajectory, t0=t0, frame_step=frame_step, mass_weight=mass_weight,
+            trajectory, t0=t0, frame_step=frame_step,
             n_soft_modes=n_soft_modes, pr_max=pr_max)
 
     n_atoms = len(trajectory[0])

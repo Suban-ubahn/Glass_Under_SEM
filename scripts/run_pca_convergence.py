@@ -41,16 +41,15 @@ if __name__ == "__main__":
     print(f"Loaded {len(trajectory)} frames, {len(trajectory[0])} atoms.")
 
     # Same displacement matrix as the soft-mode analysis and run_pca_reliability.py:
-    # unwrapped, from the time-averaged structure, mass-weighted inside the PCA.
+    # unwrapped, from the time-averaged structure.
     positions = unwrap_positions(np.array([a.positions for a in trajectory]),
                                  np.array([a.cell.array.diagonal() for a in trajectory]))
     u, _ = compute_displacements(positions)
-    masses = trajectory[0].get_masses()
 
     # --- 1 + 2. ACF of the amplitudes, T_eff ---
     print("\n=== PCA mode amplitudes: autocorrelation and effective sample size ===")
     acf_res = pca_temporal_analysis(
-        u, masses, n_modes=PCA_ACF_N_MODES, max_lag=PCA_ACF_MAX_LAG,
+        u, n_modes=PCA_ACF_N_MODES, max_lag=PCA_ACF_MAX_LAG,
         window_method=PCA_ACF_WINDOW_METHOD, window_c=PCA_ACF_WINDOW_C,
         min_T_over_tau=PCA_ACF_MIN_T_OVER_TAU, max_rel_err=PCA_ACF_MAX_REL_ERR,
         band_z=PCA_ACF_BAND_Z, ar1_lags=PCA_ACF_AR1_LAGS, n_null=PCA_ACF_N_NULL)
@@ -61,7 +60,7 @@ if __name__ == "__main__":
     # --- 3. Convergence with the number of frames ---
     print("\n=== PCA convergence with the number of frames ===")
     conv_res = pca_convergence(
-        u, masses, lengths=PCA_CONV_LENGTHS, n_modes=PCA_CONV_N_MODES,
+        u, lengths=PCA_CONV_LENGTHS, n_modes=PCA_CONV_N_MODES,
         subspace_dim=PCA_CONV_SUBSPACE_DIM, matching=PCA_CONV_MATCHING, n_null=PCA_CONV_N_NULL)
     print_pca_convergence(conv_res)
     plot_pca_convergence(conv_res, save_path=os.path.join(OUTPUT_DIR, "pca_convergence.png"))

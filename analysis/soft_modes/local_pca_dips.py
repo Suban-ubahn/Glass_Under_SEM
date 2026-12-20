@@ -8,12 +8,11 @@
 #
 # For every detected mode n and for three representative windows (the windows whose n_part of mode n is at the
 # LOW / MEDIAN / HIGH quantile of all windows, LOCAL_PCA_DIP_QUANTILES):
-#   * the amplitude a_n(t) = X_w v^w_n (X_w: mass-weighted displacements of the window, v^w_n: unit eigenvector in
-#     the mass-weighted space). X is centred, so a_n has zero mean and, with the 1/T covariance convention of the
+#   * the amplitude a_n(t) = X_w v^w_n (X_w: displacements of the window, v^w_n: unit eigenvector).
+#     X is centred, so a_n has zero mean and, with the 1/T covariance convention of the
 #     project, standard deviation sqrt(lambda^w_n) EXACTLY; the normalised amplitude a_n / sqrt(lambda^w_n) has
 #     zero mean and unit variance, and a single harmonic well would give P(a_n/sigma_n) = N(0, 1).
-#   * the REAL-space eigenvector (mass weighting undone: v_i / sqrt(m_i), re-normalised, as modes.py and the
-#     participation ratio do), its norm fraction on every atom p_i = sum_d v_{i,d}^2 (sum_i p_i = 1,
+#   * the eigenvector, its norm fraction on every atom p_i = sum_d v_{i,d}^2 (sum_i p_i = 1,
 #     PR = 1 / (n sum_i p_i^2)), the atoms with the largest p_i, their element and their structural
 #     environment: coordination number (neighbours within the species-pair cutoff of the time-averaged structure),
 #     the share of the neighbours that is of each species, and the nearest-neighbour distance.
@@ -114,31 +113,19 @@ def select_modes(dips, max_modes):
     return np.array(sorted(chosen), dtype=int), len(ranked) > max_modes
 
 
-def real_space_vector(v_mw, masses_window, n_dim):
-    """
-    Undo the mass weighting of a window eigenvector (K,) = (n atoms * D): v_i / sqrt(m_i), re-normalised to unit
-    length -- the vector modes.py returns and whose participation ratio local_pca() stores. Returns (n, D).
-    masses_window (n,) or None.
-    """
-    v = np.asarray(v_mw, float).reshape(-1, n_dim)
-    if masses_window is not None:
-        v = v / np.sqrt(np.asarray(masses_window, float))[:, None]
-    return v / np.linalg.norm(v)
-
-
 def norm_fractions(v_real):
-    """p_i = sum_d v_{i,d}^2 of a real-space unit vector (n, D): sums to 1; n_part = 1 / sum_i p_i^2."""
+    """p_i = sum_d v_{i,d}^2 of a unit vector (n, D): sums to 1; n_part = 1 / sum_i p_i^2."""
     return (np.asarray(v_real) ** 2).sum(axis=1)
 
 
-def normalized_amplitude(X_window, v_mw):
+def normalized_amplitude(X_window, v_w):
     """
-    a_n(t) = X_w v and the same in units of its standard deviation. X_window (T, K) mass-weighted, centred
-    displacements of the window, v (K,) unit eigenvector in the mass-weighted space. For an eigenvector of
+    a_n(t) = X_w v and the same in units of its standard deviation. X_window (T, K) centred
+    displacements of the window, v (K,) unit eigenvector. For an eigenvector of
     C_w = X_w^T X_w / T the standard deviation of a_n is sqrt(lambda^w_n) exactly.
     Returns (a, a_std, sigma).
     """
-    a = np.asarray(X_window, float) @ np.asarray(v_mw, float)
+    a = np.asarray(X_window, float) @ np.asarray(v_w, float)
     sigma = float(a.std())
     return a, (a - a.mean()) / (sigma if sigma > 0 else 1.0), sigma
 
@@ -154,14 +141,14 @@ def _projection_axes(rel):
 # Investigation
 # ------------------------------------------------------------
 
-def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, max_modes=6,
+def investigate_dip_modes(res, u, symbols, mean_positions, box, cutoff, max_modes=6,
                           quantiles=(0.05, 0.5, 0.95), top_atoms=5, seed=0, chunk=64):
     """
     Look at the modes at the detected dips of res["dips"] (local_pca.local_pca_analysis(..., dip_prominence=...)).
 
     Parameters
     ----------
-    res : result of local_pca_analysis(); u, masses : the arrays it was computed from; symbols (N,) element of each
+    res : result of local_pca_analysis(); u : the array it was computed from; symbols (N,) element of each
     atom; mean_positions (N, D), box (D,) the time-averaged positions and orthorhombic cell edges; cutoff : see
     atom_environment(). max_modes, quantiles, top_atoms : see config.LOCAL_PCA_DIP_*.
     chunk : windows whose displacements are held at the same time (memory only).
@@ -195,8 +182,7 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
     env = atom_environment(mean_positions, box, symbols, cutoff)
     species = env["species"]
     sid_all = np.searchsorted(species, symbols)
-    X = _flat(np.asarray(u, float), masses)
-    sqrt_m = None if masses is None else np.sqrt(np.asarray(masses, float))
+    X = _flat(np.asarray(u, float))
     centers = res["windows_info"].get("centers")
     pos = np.asarray(mean_positions, float)
     box = np.asarray(box, float)
@@ -207,9 +193,9 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
         return out
 
     # eigenvectors: stored ones, or recomputed for all windows (same function, same numbers)
-    V_all = res["local"].get("eigenvectors_mw")
+    V_all = res["local"].get("eigenvectors")
     if V_all is None:
-        V_all = local_pca(u, masses, windows=windows, store_eigenvectors=True)["eigenvectors_mw"]
+        V_all = local_pca(u, windows=windows, store_eigenvectors=True)["eigenvectors"]
     cols = res["local"]["columns"]
 
     # ---- statistics over all windows, for every detected mode
@@ -226,9 +212,6 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
     for k, m in enumerate(modes):
         Vm = np.asarray(V_all[:, :, m], float)                               # (n_win, K)
         Vr = Vm.reshape(n_win, n, D)
-        if sqrt_m is not None:
-            Vr = Vr / sqrt_m[windows][:, :, None]
-        Vr = Vr / np.linalg.norm(Vr.reshape(n_win, -1), axis=1)[:, None, None]
         p = (Vr ** 2).sum(axis=2)                                            # (n_win, n)
         top = np.argmax(p, axis=1)
         dom = windows[np.arange(n_win), top]                                 # dominant atom of every window
@@ -263,9 +246,9 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
         for c, w in enumerate(window[k]):
             atoms = windows[w]
             centre[k, c] = atoms[0] if centers is None else int(centers[w])
-            v_mw = np.asarray(V_all[w][:, m], float)
-            a, a_std, s = normalized_amplitude(X[:, cols[w]], v_mw)
-            v_real = real_space_vector(v_mw, None if masses is None else np.asarray(masses, float)[atoms], D)
+            v_w = np.asarray(V_all[w][:, m], float)
+            a, a_std, s = normalized_amplitude(X[:, cols[w]], v_w)
+            v_real = v_w.reshape(-1, D)
             p = norm_fractions(v_real)
             n_part[k, c] = 1.0 / (p ** 2).sum()
             lam[k, c] = res["local"]["eigenvalues"][w, m]
@@ -275,7 +258,7 @@ def investigate_dip_modes(res, u, masses, symbols, mean_positions, box, cutoff, 
             lam_flat[k * 3 + c] = lam[k, c]
             pr_flat[k * 3 + c] = n_part[k, c] / n
             labels.append(f"mode {m}, {CLASS_NAMES[c]} n_part: window {w} (centre atom {centre[k, c]}), n_part = {n_part[k, c]:.1f}")
-            units.append("√amu·Å" if masses is not None else "Å")
+            units.append("Å")
             # ---- atoms with the largest norm fraction
             order = np.argsort(-p, kind="stable")
             cum = np.cumsum(p[order])
@@ -370,30 +353,27 @@ def largest_soft_dip(dips, max_mode):
     return int(dips["minimum"][soft[np.argmin(dips["value"][soft])]])
 
 
-def window_mode_result(res, X, masses, w):
+def window_mode_result(res, X, w):
     """
-    All modes of window w in the format of modes.soft_mode_analysis_3d(): eigenvalues (K,), real-space unit
-    eigenvectors (n, D, K), amplitudes (T, K) (mass-weighted), atom_indices (n,).
-    X : (T, N*D) mass-weighted centred displacements (pca_reliability._flat).
+    All modes of window w in the format of modes.soft_mode_analysis_3d(): eigenvalues (K,), unit
+    eigenvectors (n, D, K), amplitudes (T, K), atom_indices (n,).
+    X : (T, N*D) centred displacements (pca_reliability._flat).
     """
     loc = res["local"]
     atoms, cols, D = res["windows"][w], loc["columns"][w], loc["n_dim"]
     Xw = X[:, cols]
-    V = loc.get("eigenvectors_mw")
+    V = loc.get("eigenvectors")
     if V is None:                                       # not stored: the same decomposition again
         lam, V = np.linalg.eigh(Xw.T @ Xw / len(Xw))
         V = V[:, ::-1]
     else:
         V = np.asarray(V[w], float)
     Vr = V.reshape(len(atoms), D, -1)
-    if masses is not None:
-        Vr = Vr / np.sqrt(np.asarray(masses, float)[atoms])[:, None, None]
-    Vr = Vr / np.linalg.norm(Vr.reshape(len(atoms) * D, -1), axis=0)
     return {"eigenvalues": np.asarray(loc["eigenvalues"][w], float), "eigenvectors": Vr,
             "amplitudes": Xw @ V, "atom_indices": np.asarray(atoms)}
 
 
-def dip_atom_diagnostics(res, u, masses, symbols, quantile=0.5, n_modes=10):
+def dip_atom_diagnostics(res, u, symbols, quantile=0.5, n_modes=10):
     """
     For the first and the deepest dip of the local curve: the participating atoms of the dip mode, and for each of
     them its softest and its strongest (largest lambda_n |e_{atom,n}|^2) modes, as for a TLS candidate.
@@ -410,12 +390,12 @@ def dip_atom_diagnostics(res, u, masses, symbols, quantile=0.5, n_modes=10):
         return
     if chosen[0][0] == "first_and_deepest":
         print("\n  the first dip and the deepest dip are one and the same: plotted once")
-    X = _flat(np.asarray(u, float), masses)
-    unit = "√amu·Å" if masses is not None else "Å"
+    X = _flat(np.asarray(u, float))
+    unit = "Å"
     for tag, i in chosen:
         m = int(res["dips"]["minimum"][i])
         w = int(representative_windows(res["local"]["n_participating"][:, m], (quantile,))[0])
-        result = window_mode_result(res, X, masses, w)
+        result = window_mode_result(res, X, w)
         p = norm_fractions(result["eigenvectors"][:, :, m])
         n_part = 1.0 / (p ** 2).sum()
         rows = np.argsort(-p, kind="stable")[:max(1, int(round(n_part)))]
@@ -440,7 +420,7 @@ def dip_atom_diagnostics(res, u, masses, symbols, quantile=0.5, n_modes=10):
                 yield f"{tag}_dip_mode_{m}_atom_{atom}_{name}", diag
 
 
-def low_window_page(res, u, masses, mode, quantile=0.05, n_panels=48, delta_bic_threshold=6.0,
+def low_window_page(res, u, mode, quantile=0.05, n_panels=48, delta_bic_threshold=6.0,
                     separation_threshold=1.5, min_weight_fraction=0.15, min_switches=2):
     """
     The most two-peaked amplitudes of local mode `mode` among the windows whose n_part of that mode is at most the
@@ -458,8 +438,8 @@ def low_window_page(res, u, masses, mode, quantile=0.05, n_panels=48, delta_bic_
     n_part = loc["n_participating"][:, mode]
     limit = np.quantile(n_part, quantile)
     low = np.where(n_part <= limit)[0]
-    X = _flat(np.asarray(u, float), masses)
-    V_all = loc.get("eigenvectors_mw")
+    X = _flat(np.asarray(u, float))
+    V_all = loc.get("eigenvectors")
     A = np.empty((len(X), len(low)))
     for k, w in enumerate(low):
         Xw = X[:, loc["columns"][w]]
@@ -484,7 +464,7 @@ def low_window_page(res, u, masses, mode, quantile=0.05, n_panels=48, delta_bic_
     centers = res["windows_info"].get("centers")
     centre = res["windows"][windows, 0] if centers is None else np.asarray(centers)[windows]
     diag["labels"] = [f"window {w} (centre atom {c}), n_part = {n_part[w]:.1f}" for w, c in zip(windows, centre)]
-    diag["units"] = ["√amu·Å" if masses is not None else "Å"] * len(windows)
+    diag["units"] = ["Å"] * len(windows)
     diag["title"] = (f"Mode {mode} (dip mode): the {len(windows)} most two-peaked of the {len(low)} windows with "
                      f"n_part <= {limit:.1f} (lowest {100 * quantile:g} % of {len(n_part)}), strongest first")
     print(f"  dip mode {mode}: {len(low)} windows with n_part <= {limit:.1f}; {int(shape_ok.sum())} have two separated, "

@@ -424,12 +424,12 @@ def stage_pca_global(trajectory):
         save_path=_out("participation_spectrum_3d.png"),
     )
     # n_part = PR*N of EVERY full-system mode (T-1) against mode index, with the shifted-column null
-    # (same displacement matrix and mass weighting as soft_mode_analysis_3d)
+    # (same displacement matrix as soft_mode_analysis_3d)
     _pos_full = unwrap_positions(np.array([a.positions for a in trajectory]),
                                  np.array([a.cell.array.diagonal() for a in trajectory]))
     _u_full, _ = compute_displacements(_pos_full)
     del _pos_full
-    gp = participation_spectrum(_u_full, trajectory[0].get_masses(), n_null=PCA_PARTICIPATION_N_NULL)
+    gp = participation_spectrum(_u_full, n_null=PCA_PARTICIPATION_N_NULL)
     del _u_full
     # deepest dip of that curve: marked in it, its mode amplitudes, and the curve zoomed in around it
     dip = global_participation_dip(
@@ -778,16 +778,15 @@ def stage_pca_global(trajectory):
 
 def stage_pca_local(trajectory):
     # Same displacement matrix as the soft-mode analysis: unwrapped, from the time-averaged
-    # structure; the mass weighting is applied inside the PCA.
+    # structure.
     box = np.array([a.cell.array.diagonal() for a in trajectory])
     positions = unwrap_positions(np.array([a.positions for a in trajectory]), box)
     u, mean_pos = compute_displacements(positions)
     del positions
-    masses = trajectory[0].get_masses()
 
     # Effective number of independent frames, only used to print the white-noise range with T_eff
     # (pooled over all coordinates; see run_pca_convergence.py for the per-mode values).
-    t_eff = _effective_frames(_flat(u, masses))
+    t_eff = _effective_frames(_flat(u))
 
     print("\n=== Local (moving-window) PCA ===")
     if LOCAL_PCA_WINDOW_MODE == "neighborhood":
@@ -796,7 +795,7 @@ def stage_pca_local(trajectory):
             raise RuntimeError("neighbourhood windows need an orthorhombic cell "
                                "(the periodic neighbour search uses the edge lengths)")
     res = local_pca_analysis(
-        u, masses, window_size=LOCAL_PCA_WINDOW_SIZE, step=LOCAL_PCA_STEP,
+        u, window_size=LOCAL_PCA_WINDOW_SIZE, step=LOCAL_PCA_STEP,
         window_mode=LOCAL_PCA_WINDOW_MODE, mean_positions=mean_pos, box=box[0],
         n_global_modes=LOCAL_PCA_N_GLOBAL_MODES, subspace_dims=None,
         subspace_dims_fraction=LOCAL_PCA_SUBSPACE_DIMS_FRACTION, subspace_dims_max=LOCAL_PCA_SUBSPACE_DIMS_MAX,
@@ -838,7 +837,7 @@ def stage_pca_local(trajectory):
         from ase.data import chemical_symbols
         symbols = np.array(trajectory[0].get_chemical_symbols())
         cutoff = {(chemical_symbols[a], chemical_symbols[b]): r for (a, b), r in CUTOFF_DICT.items()}
-        inv = investigate_dip_modes(res, u, masses, symbols, mean_pos, box[0], cutoff,
+        inv = investigate_dip_modes(res, u, symbols, mean_pos, box[0], cutoff,
                                     max_modes=LOCAL_PCA_DIP_MAX_MODES, quantiles=LOCAL_PCA_DIP_QUANTILES,
                                     top_atoms=LOCAL_PCA_DIP_TOP_ATOMS)
         print_dip_investigation(inv)
@@ -850,7 +849,7 @@ def stage_pca_local(trajectory):
 
         # softest / strongest modes of the participating atoms of the first and the deepest dip
         os.makedirs(_out("local_pca_dip_atoms"), exist_ok=True)
-        for name, diag in dip_atom_diagnostics(res, u, masses, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
+        for name, diag in dip_atom_diagnostics(res, u, symbols, quantile=LOCAL_PCA_DIP_ATOM_WINDOW_QUANTILE,
                                                n_modes=LOCAL_PCA_DIP_ATOM_N_MODES):
             plot_mode_amplitude_grid(diag, save_path=_out(os.path.join("local_pca_dip_atoms", f"{name}.png")))
 
@@ -859,7 +858,7 @@ def stage_pca_local(trajectory):
         if soft_mode is None:
             print(f"  no dip below local mode {LOCAL_PCA_SOFT_DIP_MAX_MODE}: no low-participation window page")
         else:
-            diag = low_window_page(res, u, masses, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
+            diag = low_window_page(res, u, soft_mode, quantile=LOCAL_PCA_LOW_WINDOWS_QUANTILE,
                                    n_panels=LOCAL_PCA_LOW_WINDOWS_COLS * LOCAL_PCA_LOW_WINDOWS_ROWS,
                                    delta_bic_threshold=TLS_DELTA_BIC_THRESHOLD, separation_threshold=TLS_SEPARATION_THRESHOLD,
                                    min_weight_fraction=TLS_MIN_WEIGHT_FRACTION, min_switches=TLS_MIN_SWITCHES)
@@ -899,9 +898,8 @@ def stage_pca_local_softness(trajectory):
     positions = unwrap_positions(np.array([a.positions for a in trajectory]), box)
     u, mean_pos = compute_displacements(positions)
     del positions
-    masses = trajectory[0].get_masses()
 
-    softness_local, n_windows_per_atom = local_softness_trajectory(u, masses, windows,
+    softness_local, n_windows_per_atom = local_softness_trajectory(u, windows,
                                                                    checkpoint=_out("local_softness.npz"))
     del u
     print(f"  windows containing an atom: min {n_windows_per_atom.min()}, "

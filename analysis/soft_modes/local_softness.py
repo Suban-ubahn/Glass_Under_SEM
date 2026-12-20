@@ -8,15 +8,14 @@
 # so that the two (T, N) series can be put through the same comparisons.
 #
 # DEFINITION. For a window w (n atoms, K = n*D coordinates) and a frame t:
-#     X_w(t) = the frames 0..t of the window's columns of the mass-weighted displacement
+#     X_w(t) = the frames 0..t of the window's columns of the displacement
 #              matrix (displacements from the TIME-AVERAGED structure of the whole
 #              trajectory, as in softness_trajectory() and local_pca())
 #     C_w(t) = X_w(t)^T X_w(t) / (t + 1)      K x K
 #     C_w(t) v_n = lambda_n v_n               ALL K modes (no n_soft_modes cap, as in
 #                                             softness_trajectory() with n_soft_modes=None)
-#     p^w_{i,n}(t) = sum_d (v_n[i,d])^2       real-space share of mode n on atom i of the
-#                                             window: the mass weighting is undone and the
-#                                             vector re-normalised (modes.atom_softness_scores)
+#     p^w_{i,n}(t) = sum_d (v_n[i,d])^2       share of mode n on atom i of the window
+#                                             (modes.atom_softness_scores)
 #     s^w_i(t) = sum_n lambda_n p^w_{i,n}(t)  softness of atom i inside window w
 # and the softness of atom i at frame t is the mean of s^w_i(t) over EVERY window that
 # contains it (its own window and the windows of its neighbours):
@@ -143,7 +142,7 @@ def _load_checkpoint(path, shape, signature):
         return None
 
 
-def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNESS_WORKERS,
+def local_softness_trajectory(u, windows, chunk=64, workers=LOCAL_SOFTNESS_WORKERS,
                               checkpoint=None, report_every=PROGRESS_REPORT_EVERY_S, checkpoint_every=600.0):
     """
     Per-atom, per-frame softness of the local PCA, averaged over all windows that contain the atom
@@ -152,7 +151,6 @@ def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNE
     Parameters
     ----------
     u : (T, N, D) centred displacements (utils.compute_displacements(); the array given to local_pca()).
-    masses : (N,) or None -- mass weighting exactly as modes_from_displacements() / local_pca().
     windows : (n_windows, n) atom indices of every window (local_pca_analysis(...)["windows"]).
     chunk : windows diagonalised per batch (memory only).
     workers : threads working on different batches at the same time; None = all available cores.
@@ -176,9 +174,8 @@ def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNE
     n_win, n = windows.shape
     K = n * D
 
-    X = _flat(u, masses)                                            # (T, N*D)
+    X = _flat(u)                                                    # (T, N*D)
     cols = window_columns(windows, D)                               # (n_win, K)
-    sqrt_m = np.ones(N * D) if masses is None else np.repeat(np.sqrt(np.asarray(masses, dtype=float)), D)
 
     n_windows = np.bincount(windows.ravel(), minlength=N)
     starts = list(range(0, n_win, chunk))
@@ -204,7 +201,6 @@ def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNE
     def batch_softness(b):
         """(T, c, n) softness of every atom of the windows of batch b at every frame."""
         c = cols[starts[b]:starts[b] + chunk]
-        sm = sqrt_m[c][:, :, None]                                  # (c, K, 1)
         S = np.zeros((len(c), K, K))                                # running X_w(t)^T X_w(t)
         s_w = np.empty((T, len(c), n))
         for t in range(T):
@@ -214,9 +210,7 @@ def local_softness_trajectory(u, masses, windows, chunk=64, workers=LOCAL_SOFTNE
             S += x[:, :, None] * x[:, None, :]
             lam, V = np.linalg.eigh(S / (t + 1))                    # C_w(t), (c, K, K)
             lam = np.maximum(lam, 0.0)
-            Vr = V / sm                                             # real-space vectors (mass weighting undone)
-            Vr = Vr / np.linalg.norm(Vr, axis=1, keepdims=True)
-            p = (Vr.reshape(len(c), n, D, K) ** 2).sum(axis=2)      # (c, n, K), sums to 1 over atoms
+            p = (V.reshape(len(c), n, D, K) ** 2).sum(axis=2)       # (c, n, K), sums to 1 over atoms
             s_w[t] = (p * lam[:, None, :]).sum(axis=2)              # (c, n) softness of every window atom
             progress[b] = t + 1
         return s_w

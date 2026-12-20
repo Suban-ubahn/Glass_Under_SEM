@@ -34,22 +34,21 @@ if __name__ == "__main__":
     print(f"Loaded {len(trajectory)} frames, {len(trajectory[0])} atoms.")
 
     # The displacement matrix the soft-mode analysis decomposes: displacements from the
-    # mean structure, mass-weighted (soft_mode_analysis_3d() with mass_weight=True).
+    # mean structure.
     positions = unwrap_positions(np.array([a.positions for a in trajectory]),
                                  np.array([a.cell.array.diagonal() for a in trajectory]))
     u, _ = compute_displacements(positions)
-    masses = trajectory[0].get_masses()
 
     # --- 1. Eigenvalues: first half vs second half ---
     print("\n=== PCA reliability: eigenvalues ===")
-    pca_res = pca_reliability_test(u, masses)
+    pca_res = pca_reliability_test(u)
     print_pca_reliability(pca_res)
     plot_pca_reliability(pca_res, save_path=os.path.join(OUTPUT_DIR, "pca_reliability.png"))
 
     # --- 2. Softness map: first half vs second half ---
     print("\n=== PCA reliability: softness map ===")
     soft_res = softness_reproducibility_test(
-        u, masses, n_soft_modes=N_SOFT_MODES, pr_max=SOFT_MODE_PR_MAX)
+        u, n_soft_modes=N_SOFT_MODES, pr_max=SOFT_MODE_PR_MAX)
     print_softness_reproducibility(soft_res)
     plot_softness_reproducibility(
         soft_res, save_path=os.path.join(OUTPUT_DIR, "softness_reproducibility.png"))

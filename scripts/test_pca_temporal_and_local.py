@@ -27,7 +27,7 @@ from analysis.soft_modes.local_pca import (
     hilbert_index, spatial_window_order, order_locality, global_reference,
 )
 from analysis.soft_modes.local_pca_dips import (
-    atom_environment, investigate_dip_modes, normalized_amplitude, norm_fractions, real_space_vector,
+    atom_environment, investigate_dip_modes, normalized_amplitude, norm_fractions,
     representative_windows, select_modes, dip_investigation_arrays, write_dip_csv,
 )
 
@@ -39,9 +39,9 @@ def ar1(phi, T, rng):
     return y
 
 
-def synthetic_displacements(T=101, N=120, D=3, seed=0, masses=True):
+def synthetic_displacements(T=101, N=120, D=3, seed=0):
     """u (T, N, D) centred: 3 collective modes spread over ALL atoms (AR(1) amplitudes) + a mode
-    localised on atoms 40..49 + independent noise; two species with different masses."""
+    localised on atoms 40..49 + independent noise."""
     rng = np.random.default_rng(seed)
     P = N * D
     X = 0.4 * rng.standard_normal((T, P))
@@ -52,8 +52,7 @@ def synthetic_displacements(T=101, N=120, D=3, seed=0, masses=True):
     loc[40 * D:50 * D] = rng.standard_normal(10 * D)
     X += np.outer(ar1(0.6, T, rng) * 5.0, loc / np.linalg.norm(loc))
     u = (X - X.mean(axis=0)).reshape(T, N, D)
-    m = np.where(np.arange(N) % 2 == 0, 91.224, 63.546) if masses else None
-    return u, m
+    return u
 
 
 # ---------------- ACF / T_eff ----------------
@@ -101,7 +100,7 @@ def test_leading_amplitude_acf_is_a_selection_artifact_and_the_null_reproduces_i
     for t in range(T):
         X[t] = (phi * X[t - 1] if t else 0.0) + e[t]
     u = (X - X.mean(axis=0)).reshape(T, N, 3)
-    res = pca_temporal_analysis(u, None, n_modes=3, n_null=6, seed=1)
+    res = pca_temporal_analysis(u, n_modes=3, n_null=6, seed=1)
     assert np.all(res["amplitude"]["ar1_phi"] > 0.85)                       # artifact: >> the true 0.3
     assert np.all(res["amplitude"]["ar1_t_eff"] < 10)                       # true T_eff per coordinate: 54
     assert abs(res["pooled_t_eff"] - T * (1 - phi) / (1 + phi)) < 0.25 * T * (1 - phi) / (1 + phi)
@@ -122,8 +121,8 @@ def test_ar1_flags_fewer_than_one_independent_frame():
 # ---------------- convergence ----------------
 
 def test_convergence_matches_modes_by_overlap_not_index():
-    u, m = synthetic_displacements(N=100, seed=5)
-    res = pca_convergence(u, m, lengths=(20, 40, 60, 80, 101), n_modes=6, subspace_dim=3, n_null=3)
+    u = synthetic_displacements(N=100, seed=5)
+    res = pca_convergence(u, lengths=(20, 40, 60, 80, 101), n_modes=6, subspace_dim=3, n_null=3)
     assert res["subspace_overlap"][-1] > 0.999 and res["matched_overlap"][-1].min() > 0.999
     assert np.all(res["matched_overlap"] >= res["index_overlap"] - 1e-12)
     assert np.all(res["subspace_overlap"] >= 0) and np.all(res["subspace_overlap"] <= 1 + 1e-9)
@@ -141,39 +140,37 @@ def test_windows():
 
 def test_local_equals_existing_conventions():
     """Window eigenvalues / eigenvectors / PR equal modes.py applied to the same atoms."""
-    u, m = synthetic_displacements(N=60, seed=7)
-    loc = local_pca(u, m, window_size=12, step=5)
+    u = synthetic_displacements(N=60, seed=7)
+    loc = local_pca(u, window_size=12, step=5)
     for w in (0, 3, 9):
         idx = loc["windows"][w]
-        ref = modes_from_displacements(u[:, idx], masses=m[idx])
+        ref = modes_from_displacements(u[:, idx])
         assert np.allclose(loc["eigenvalues"][w], ref["eigenvalues"][:36], rtol=1e-9, atol=1e-12)
         assert np.allclose(loc["participation"][w], participation_ratios(ref["eigenvectors"])[:36], atol=1e-9)
-        # eigenvector comparison up to sign (mass-weighted basis <-> real-space basis)
-        sm = np.repeat(np.sqrt(m[idx]), 3)
+        # eigenvector comparison up to sign
         Vr = ref["eigenvectors"].reshape(36, -1)
-        mine = loc["eigenvectors_mw"][w][:, :36] / sm[:, None]
-        mine /= np.linalg.norm(mine, axis=0)
+        mine = loc["eigenvectors"][w][:, :36]
         assert np.allclose(np.abs(np.sum(mine * Vr, axis=0)), 1.0, atol=1e-7)
         # and the covariance route of modes.py gives the same eigenvalues
         C = (u[:, idx].reshape(len(u), -1).T @ u[:, idx].reshape(len(u), -1)) / len(u)
-        cov = modes_from_covariance(C, 12, 3, masses=m[idx])
+        cov = modes_from_covariance(C, 12, 3)
         assert np.allclose(cov["eigenvalues"], loc["eigenvalues"][w], rtol=1e-9, atol=1e-12)
 
 
 def test_exact_relations_between_local_and_global():
-    u, m = synthetic_displacements(N=60, seed=8)
+    u = synthetic_displacements(N=60, seed=8)
     T = len(u)
-    loc = local_pca(u, m, window_size=10, step=3)
-    glob = global_reference(u, m, n_modes=T - 1)               # ALL non-zero modes
+    loc = local_pca(u, window_size=10, step=3)
+    glob = global_reference(u, n_modes=T - 1)               # ALL non-zero modes
     comp = compare_local_to_global(loc, glob, subspace_dims=(1, 3, 5), n_compare_modes=10)
     assert comp["interlacing_violation"] < 1e-9                  # (1) Cauchy interlacing
-    X = _flat(u, m)                                              # (2) trace = coordinate variances
+    X = _flat(u)                                                 # (2) trace = coordinate variances
     for w in (0, 4):
         assert np.isclose(loc["total_variance"][w], (X[:, loc["columns"][w]] ** 2).sum() / T)
     assert np.allclose(comp["explained_fraction"], 1.0, atol=1e-8)   # (3) all T-1 modes: exact identity
     # sum_n O_nm^2 = 1 when all K local modes are used (K = 30 < T-1)
     G = glob["eigenvectors"][loc["columns"][2]]
-    W = loc["eigenvectors_mw"][2].T @ G
+    W = loc["eigenvectors"][2].T @ G
     assert np.allclose((W ** 2).sum(axis=0), (G ** 2).sum(axis=0))
     assert np.all((comp["overlap_best"] >= 0) & (comp["overlap_best"] <= 1 + 1e-9))
     assert np.all((comp["subspace_overlap"] >= 0) & (comp["subspace_overlap"] <= 1 + 1e-9))
@@ -189,7 +186,7 @@ def test_planted_global_mode_is_found_in_every_window():
     v = rng.standard_normal(N * D)
     X = 0.3 * rng.standard_normal((T, N * D)) + np.outer(ar1(0.5, T, rng) * 40, v / np.linalg.norm(v))
     u = (X - X.mean(axis=0)).reshape(T, N, D)
-    res = local_pca_analysis(u, None, window_size=15, step=1, n_global_modes=5, subspace_dims=(1, 2),
+    res = local_pca_analysis(u, window_size=15, step=1, n_global_modes=5, subspace_dims=(1, 2),
                              n_compare_modes=3, consistency_offsets=(1, 5), n_null=2)
     assert res["comparison"]["overlap_best"][:, 0].min() > 0.9
     assert res["comparison"]["capture_ratio"][:, 0].min() > 0.9
@@ -200,8 +197,8 @@ def test_planted_global_mode_is_found_in_every_window():
 
 
 def test_localised_mode_and_overlapping_windows():
-    u, m = synthetic_displacements(N=120, seed=10)               # localised mode on atoms 40..49
-    loc = local_pca(u, m, window_size=15, step=1)
+    u = synthetic_displacements(N=120, seed=10)                  # localised mode on atoms 40..49
+    loc = local_pca(u, window_size=15, step=1)
     inside = loc["windows"][:, 0] >= 40 - 5                      # windows containing most of 40..49
     inside &= loc["windows"][:, 0] <= 40
     outside = loc["windows"][:, 0] >= 70
@@ -273,7 +270,7 @@ def spatial_displacements(T=101, N=300, seed=7):
 
 def test_neighborhood_pca_finds_a_spatially_localised_mode_across_the_periodic_boundary():
     u, pos, box, in_cluster = spatial_displacements()
-    res = local_pca_analysis(u, None, window_size=10, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=10, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=10, subspace_dims=(1, 3), n_compare_modes=4,
                              consistency_offsets=(1, 2, 4), n_null=0)
     info, loc = res["windows_info"], res["local"]
@@ -298,13 +295,13 @@ def test_neighborhood_pca_finds_a_spatially_localised_mode_across_the_periodic_b
 
 
 def test_neighborhood_mode_needs_positions_and_index_mode_is_unchanged():
-    u, m = synthetic_displacements(N=60, seed=2)
+    u = synthetic_displacements(N=60, seed=2)
     try:
-        local_pca_analysis(u, m, window_size=10, window_mode="neighborhood", n_null=0)
+        local_pca_analysis(u, window_size=10, window_mode="neighborhood", n_null=0)
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
-    r = local_pca_analysis(u, m, window_size=10, n_global_modes=5, subspace_dims=(1,), n_compare_modes=3,
+    r = local_pca_analysis(u, window_size=10, n_global_modes=5, subspace_dims=(1,), n_compare_modes=3,
                            consistency_offsets=(1, 2), n_null=0)               # default window_mode = "index"
     assert r["params"]["window_mode"] == "index" and r["tracking"]["kind"] == "chain"
     assert r["windows_info"]["centers"] is None and np.array_equal(r["windows"], index_windows(60, 10, 1))
@@ -385,8 +382,7 @@ def rattler_displacements(N=360, T=101, L=12.0, seed=1):
     for sc, phi in ((1.0, .8), (0.8, .7), (0.6, .5)):
         v = rng.standard_normal((N, 3)); v /= np.linalg.norm(v)
         disp += sc * 12 * ar1(phi, T, rng)[:, None, None] * v[None]
-    m = np.where(np.arange(N) % 2 == 0, 91.224, 63.546)
-    return disp - disp.mean(0), m, pos, np.full(3, L), np.where(np.arange(N) % 2 == 0, "Zr", "Cu")
+    return disp - disp.mean(0), pos, np.full(3, L), np.where(np.arange(N) % 2 == 0, "Zr", "Cu")
 
 
 _RATTLER = {}
@@ -394,11 +390,11 @@ _RATTLER = {}
 
 def _rattler_result():
     if "res" not in _RATTLER:
-        u, m, pos, box, sym = rattler_displacements()
-        res = local_pca_analysis(u, m, window_size=15, window_mode="neighborhood", mean_positions=pos, box=box,
+        u, pos, box, sym = rattler_displacements()
+        res = local_pca_analysis(u, window_size=15, window_mode="neighborhood", mean_positions=pos, box=box,
                                  n_global_modes=10, subspace_dims=(1, 3), n_compare_modes=2,
                                  consistency_offsets=(1, 2, 4), n_null=2, dip_prominence=0.5)
-        _RATTLER.update(res=res, u=u, m=m, pos=pos, box=box, sym=sym)
+        _RATTLER.update(res=res, u=u, pos=pos, box=box, sym=sym)
     return _RATTLER
 
 
@@ -452,24 +448,21 @@ def test_null_is_aggregated_like_the_observed_curve_and_band_widths_are_reported
 
 def test_amplitude_normalisation_and_eigenvector_participation():
     R = _rattler_result()
-    res, u, m = R["res"], R["u"], R["m"]
-    X = _flat(u, m)
+    res, u = R["res"], R["u"]
+    X = _flat(u)
     loc = res["local"]
     for w, n in ((0, 0), (17, 3), (200, 5), (359, 20)):
         cols = loc["columns"][w]
-        v = loc["eigenvectors_mw"][w][:, n]
+        v = loc["eigenvectors"][w][:, n]
         a, a_std, sigma = normalized_amplitude(X[:, cols], v)
         assert abs(a.mean()) < 1e-9 * np.abs(a).max()                      # centred data -> zero mean
         assert np.isclose(sigma, np.sqrt(loc["eigenvalues"][w, n]), rtol=1e-8)   # std(a_n) = sqrt(lambda_n), 1/T convention
         assert np.isclose(a_std.mean(), 0, atol=1e-9) and np.isclose(a_std.std(), 1, rtol=1e-12)
-        sq = np.sqrt(m[res["windows"][w]])
-        vr = real_space_vector(v, m[res["windows"][w]], 3)
+        vr = v.reshape(15, 3)
         p = norm_fractions(vr)
         assert np.isclose(np.linalg.norm(vr), 1) and np.isclose(p.sum(), 1)
         assert np.isclose(1.0 / (p ** 2).sum(), loc["n_participating"][w, n])   # = PR * n of local_pca()
         assert np.isclose(1.0 / (15 * (p ** 2).sum()), loc["participation"][w, n])
-        manual = (v.reshape(15, 3) / sq[:, None])
-        assert np.allclose(vr, manual / np.linalg.norm(manual))               # mass weighting undone, re-normalised
     rng = np.random.default_rng(3)                                           # a Gaussian amplitude is N(0, 1) after normalising
     from scipy.stats import kurtosis, skew
     _, z, _ = normalized_amplitude(rng.standard_normal((20000, 4)) * [1, 2, 3, 4], np.array([0.5, 0.5, 0.5, 0.5]))
@@ -493,7 +486,7 @@ def test_investigation_dominant_atoms_elements_environment_and_representative_wi
     R = _rattler_result()
     res = R["res"]
     cut = {("Zr", "Zr"): 3.0, ("Zr", "Cu"): 2.6, ("Cu", "Cu"): 2.4}
-    inv = investigate_dip_modes(res, R["u"], R["m"], R["sym"], R["pos"], R["box"], cut, max_modes=4, top_atoms=3)
+    inv = investigate_dip_modes(res, R["u"], R["sym"], R["pos"], R["box"], cut, max_modes=4, top_atoms=3)
     assert 0 < len(inv["modes"]) <= 4 and set(inv["modes"]) <= set(res["dips"]["modes"].tolist())
     assert len(inv["table"]) == len(inv["modes"]) * 3 * 3 and len(inv["panels"]) == len(inv["modes"]) * 3
     npart = res["local"]["n_participating"]
@@ -579,23 +572,23 @@ def test_windows_info_has_the_spatial_order_and_the_heat_map_columns_follow_it()
 
 def test_full_system_participation_spectrum():
     from analysis.soft_modes.modes import participation_spectrum as global_participation_spectrum
-    u, m, pos, box, sym = rattler_displacements()
+    u, pos, box, sym = rattler_displacements()
     T, N, _ = u.shape
-    gp = global_participation_spectrum(u, m, n_null=3)
-    ref = global_reference(u, m, n_modes=T - 1)
+    gp = global_participation_spectrum(u, n_null=3)
+    ref = global_reference(u, n_modes=T - 1)
     assert gp["n_participating"].shape == (T - 1,) and np.allclose(gp["n_participating"], ref["n_participating"])
     assert np.all(gp["n_participating"] >= 1 - 1e-9) and np.all(gp["n_participating"] <= N + 1e-9)
     assert gp["null"].shape == (3, T - 1) and np.all(gp["null_high"] >= gp["null_median"])
     assert np.median(gp["null_median"]) > 0.4 * N and gp["n_participating"][3] < 0.5 * gp["null_median"][3]   # rattler modes are below noise
     rng = np.random.default_rng(0)                                           # homogeneous noise: random unit vectors, n_part = 0.6 N for D = 3
-    gn = global_participation_spectrum(rng.standard_normal((101, N, 3)), np.ones(N), n_null=2)
+    gn = global_participation_spectrum(rng.standard_normal((101, N, 3)), n_null=2)
     assert abs(np.median(gn["n_participating"]) / N - 0.6) < 0.03 and abs(np.median(gn["null_median"]) / N - 0.6) < 0.03
     u2 = u.copy(); u2[:, 7, :] *= 400.0                                      # one atom vibrating far more than the rest
-    g2 = global_participation_spectrum(u2, m)
+    g2 = global_participation_spectrum(u2)
     assert g2["n_participating"][0] < 1.5 and g2["null"] is None
     # same convention as the local windows: a window of ALL atoms gives the local participation of the global mode
-    all_atoms = local_pca(u[:, :20], m[:20], windows=np.arange(20)[None, :], store_eigenvectors=False)
-    g20 = global_reference(u[:, :20], m[:20], n_modes=5)
+    all_atoms = local_pca(u[:, :20], windows=np.arange(20)[None, :], store_eigenvectors=False)
+    g20 = global_reference(u[:, :20], n_modes=5)
     assert np.allclose(all_atoms["n_participating"][0, :5], g20["n_participating"])
 
 
@@ -631,8 +624,8 @@ def test_share_profile_and_offsets_reach_windows_that_barely_overlap():
     u, pos, box, _ = spatial_displacements()
     kw = dict(window_size=10, window_mode="neighborhood", mean_positions=pos, box=box, n_global_modes=5,
               subspace_dims=(1, 3), n_compare_modes=4, consistency_offsets=(1, 2, 4), n_null=0)
-    base = local_pca_analysis(u, None, **kw)
-    res = local_pca_analysis(u, None, consistency_shares=(0.5, 0.3, 0.15, 0.05), **kw)
+    base = local_pca_analysis(u, **kw)
+    res = local_pca_analysis(u, consistency_shares=(0.5, 0.3, 0.15, 0.05), **kw)
     cons = res["consistency"]
     offs, prof = res["windows_info"]["share_profile"]
     assert np.all(np.diff(prof) <= 0.05) and prof[0] > 0.5 and prof[-1] < 0.01
@@ -649,7 +642,7 @@ def test_share_profile_and_offsets_reach_windows_that_barely_overlap():
 
 def test_consistency_covers_all_modes_and_all_subspace_sizes():
     u, pos, box, _ = spatial_displacements(N=120)
-    res = local_pca_analysis(u, None, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=(1, 3, 10), n_compare_modes=3,
                              consistency_offsets=(1, 3), consistency_shares=(0.3,), n_null=2)
     cons, S, K = res["consistency"], res["summary"], res["local"]["n_coords"]
@@ -675,7 +668,7 @@ def test_consistency_plot_names_every_line_has_a_linear_count_axis_and_rising_sh
     matplotlib.use("Agg")
     import visualization.plot as vp
     u, pos, box, _ = spatial_displacements(N=200)
-    res = local_pca_analysis(u, None, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=(1, 3, 5), n_compare_modes=4, consistency_offsets=(1, 2, 4),
                              consistency_shares=(0.5, 0.2, 0.05), track_max_rank=6, n_null=2, dip_prominence=0.2)
     got = {}
@@ -711,7 +704,7 @@ def test_consistency_plot_names_every_line_has_a_linear_count_axis_and_rising_sh
 def test_consistency_is_pooled_by_exact_number_of_common_atoms():
     u, pos, box, _ = spatial_displacements(N=200)
     n = 8
-    res = local_pca_analysis(u, None, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=(1, 3), n_compare_modes=3, consistency_offsets=(1, 2),
                              consistency_shares=(0.5, 0.3, 0.1), n_null=2)
     cons, S = res["consistency"], res["summary"]
@@ -738,7 +731,7 @@ def test_subspace_dims_offsets_and_shares_follow_the_rules_of_the_config():
     assert all_shares(4) == (0.25, 0.5, 0.75) and len(all_shares(30)) == 29
     u, pos, box, _ = spatial_displacements(N=200)
     n = 8
-    res = local_pca_analysis(u, None, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=None, n_compare_modes=3, consistency_offsets=None,
                              consistency_shares="all", n_null=0, subspace_dims_fraction=0.2, subspace_dims_max=3,
                              offsets_fraction=0.5, offsets_max=15)
@@ -748,7 +741,7 @@ def test_subspace_dims_offsets_and_shares_follow_the_rules_of_the_config():
     assert set(range(1, 5)) <= set(p["consistency_offsets"])                   # 1..4 (50 % of 8), plus offsets for the shares
     assert list(res["consistency"]["subspace_dims"]) == [1, 2, 3]
     try:
-        local_pca_analysis(u, None, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
+        local_pca_analysis(u, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
                            consistency_shares="some")
         raise AssertionError("a wrong string must be refused")
     except ValueError:
@@ -761,7 +754,7 @@ def test_pooled_matched_overlap_is_a_weighted_mean_over_every_pair_and_the_curve
     import visualization.plot as vp
     u, pos, box, _ = spatial_displacements(N=200)
     n = 8
-    res = local_pca_analysis(u, None, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=n, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=None, n_compare_modes=4, consistency_offsets=None,
                              consistency_shares="all", n_null=2)
     cons, S = res["consistency"], res["summary"]
@@ -797,7 +790,7 @@ def test_interactive_landscapes_are_rotatable_ascending_and_have_one_legend_entr
         print("    (plotly is not installed: landscape test skipped)")
         return
     u, pos, box, _ = spatial_displacements(N=200)
-    res = local_pca_analysis(u, None, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
+    res = local_pca_analysis(u, window_size=8, window_mode="neighborhood", mean_positions=pos, box=box,
                              n_global_modes=5, subspace_dims=None, n_compare_modes=4, consistency_offsets=None,
                              consistency_shares="all", n_null=2, dip_prominence=0.2)
     fig = vp._consistency_landscape_figure(res)

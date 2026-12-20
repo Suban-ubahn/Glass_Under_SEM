@@ -663,7 +663,7 @@ def _atom_motion_per_mode(mode_result, atom_row):
     (K,) how much of THIS atom's mean-square motion each mode carries:
     lambda_n * |e_{atom,n}|^2   (eigenvalue = variance of the mode, times the
     atom's share of the unit-norm eigenvector). Summed over all modes it is
-    the atom's total mean-square displacement (up to its mass factor).
+    the atom's total mean-square displacement.
     """
     ev = np.asarray(mode_result["eigenvectors"])                  # (N, D, K)
     return np.asarray(mode_result["eigenvalues"]) * (ev[atom_row] ** 2).sum(axis=0)
@@ -681,7 +681,7 @@ MODE_SELECTORS = {
 
 
 def candidate_diagnostics(tls_A, mode_result, atom, n_modes=10,
-                          mode_selection="softest", mode_unit="√amu·Å", seed=0):
+                          mode_selection="softest", mode_unit="Å", seed=0):
     """
     Data for plotting ONE structure-based (Method A) TLS candidate in the
     same format as mode_amplitude_diagnostics(); pass the result to
@@ -704,7 +704,7 @@ def candidate_diagnostics(tls_A, mode_result, atom, n_modes=10,
     atom : int -- global atom index (must have been analysed by detect_tls_direct)
     n_modes : int
     mode_selection : key of MODE_SELECTORS
-    mode_unit : unit of the mode amplitudes ("√amu·Å" if mass-weighted, else "Å")
+    mode_unit : unit of the mode amplitudes
     """
     row = np.where(np.asarray(tls_A["atom_indices"]) == atom)[0]
     if len(row) == 0:

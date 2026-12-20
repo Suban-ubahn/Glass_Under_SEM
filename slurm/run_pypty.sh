@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=glass_pypty
-#SBATCH --output=outputs/slurm/slurm_pypty_%j.out
-#SBATCH --error=outputs/slurm/slurm_pypty_%j.err
+#SBATCH --output=slurm/output_logs/slurm_pypty_%j.out
+#SBATCH --error=slurm/output_logs/slurm_pypty_%j.err
 #SBATCH --time=4-00:00:00
 #SBATCH --partition=defq
 #SBATCH --cpus-per-task=4

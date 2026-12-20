@@ -172,7 +172,7 @@ def _check_modules_come_from_this_folder():
     in site-packages, in PYTHONPATH, in scripts/, or in the folder of an older install wins over this folder. The run
     would then work with the dataset (config.ACTIVE_DATASET) and the code of that copy -- its output folder
     outputs/run_full_pipeline_<tag>/ and its .done_<stage> markers (--resume) -- whatever config.py of this folder says.
-    The message goes to stdout: slurm/run_full_pipeline.sh sends that to outputs/slurm/slurm_pipeline_<job>.out, which is the file that
+    The message goes to stdout: slurm/run_full_pipeline.sh sends that to slurm/output_logs/slurm_pipeline_<job>.out, which is the file that
     is read.
     """
     top_level = {n[:-3] for n in os.listdir(PROJECT_ROOT) if n.endswith(".py") and n != "setup.py"}

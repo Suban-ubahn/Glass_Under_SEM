@@ -32,6 +32,9 @@ diffraction/ptycho_output/reconstruction.nxs
 data/
 slurm_*.out
 slurm_*.err
+# Slurm logs (slurm/output_logs/): the folder itself stays in git because Slurm does not create it
+/slurm/output_logs/*
+!/slurm/output_logs/.gitkeep
 config.py.bak
 
 # Bash patch scripts handed over by Claude: run from the project root, never committed

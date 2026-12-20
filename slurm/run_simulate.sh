@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=glass_diffraction
-#SBATCH --output=outputs/slurm/slurm_simulate_%j.out
-#SBATCH --error=outputs/slurm/slurm_simulate_%j.err
+#SBATCH --output=slurm/output_logs/slurm_simulate_%j.out
+#SBATCH --error=slurm/output_logs/slurm_simulate_%j.err
 #SBATCH --time=12:00:00
 #SBATCH --partition=short
 #SBATCH --cpus-per-task=4

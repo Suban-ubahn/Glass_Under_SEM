@@ -6,8 +6,8 @@
 # Needs a LAMMPS build with the KSPACE package and MPI in glass_sem_env
 # (e.g. conda install -c conda-forge lammps).
 #SBATCH --job-name=glass_md
-#SBATCH --output=outputs/slurm/slurm_md_%j.out
-#SBATCH --error=outputs/slurm/slurm_md_%j.err
+#SBATCH --output=slurm/output_logs/slurm_md_%j.out
+#SBATCH --error=slurm/output_logs/slurm_md_%j.err
 #SBATCH --time=7-00:00:00
 #SBATCH --partition=defq
 #SBATCH --nodes=1

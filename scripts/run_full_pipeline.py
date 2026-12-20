@@ -50,6 +50,7 @@
 
 import argparse
 import contextlib
+import io
 import os
 import time
 import traceback
@@ -492,13 +493,19 @@ def stage_pca_global(trajectory):
           f"candidate atoms flagged as TLS (direct method).")
 
     # one P(a_n) / a_n(t) grid per structure-based TLS candidate (none -> nothing is drawn), in tls_candidates/
+    # (the per-file "Saved:" lines are left out: there can be hundreds; one summary line is printed instead)
     os.makedirs(_out("tls_candidates"), exist_ok=True)
-    for atom in np.where(tls_A_3d["is_tls"])[0]:
+    tls_candidates = np.where(tls_A_3d["is_tls"])[0]
+    for atom in tls_candidates:
         for sel, tag in [("softest", "softest_modes"), ("largest_swing", "strongest_modes")]:
             cand_diag = candidate_diagnostics(tls_A_3d, modes_3d, atom, n_modes=PIPELINE_TLS_CANDIDATE_N_MODES,
                                               mode_selection=sel)
-            plot_mode_amplitude_grid(
-                cand_diag, save_path=_out(os.path.join("tls_candidates", f"tls_candidate_atom_{atom}_{tag}.png")))
+            with contextlib.redirect_stdout(io.StringIO()):
+                plot_mode_amplitude_grid(
+                    cand_diag, save_path=_out(os.path.join("tls_candidates", f"tls_candidate_atom_{atom}_{tag}.png")))
+    if len(tls_candidates):
+        print(f"  Amplitude plots of the softest and of the strongest modes saved for {len(tls_candidates)} TLS "
+              f"candidate atoms ({2 * len(tls_candidates)} files): {_out('tls_candidates')}/")
 
     # --- 3b. TLS detection: Method B (mode-amplitude bimodality), 3D ---
     print("\n=== TLS detection: Method B (mode-amplitude bimodality), 3D ===")
